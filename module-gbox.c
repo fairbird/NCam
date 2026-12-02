@@ -2536,6 +2536,7 @@ void gbox_send_init_hello(void)
 	SAFE_MUTEX_LOCK(&local_gbox_init_lock);
 	initial_hello_requested = 1;
 	SAFE_MUTEX_UNLOCK(&local_gbox_init_lock);
+	cs_readlock(__func__, &clientlist_lock);
 	for(cl = first_client; cl; cl = cl->next)
 	{
 		// The worker may still be initializing, so do not inspect cl->gbox or cl->typ.

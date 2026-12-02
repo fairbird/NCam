@@ -1652,6 +1652,7 @@ static const struct config_list reader_opts[] =
 	DEF_OPT_FUNC("lb_priority_services"           , OFS(lb_prio_sidtabs),                 reader_lb_prio_services_fn),
 	DEF_OPT_INT32("inactivitytimeout"             , OFS(tcp_ito),                         DEFAULT_INACTIVITYTIMEOUT),
 	DEF_OPT_INT32("reconnecttimeout"              , OFS(tcp_rto),                         DEFAULT_TCP_RECONNECT_TIMEOUT),
+	DEF_OPT_INT32("reconnectdelay"                , OFS(tcp_reconnect_delay),             60000),
 	DEF_OPT_INT32("resetcycle"                    , OFS(resetcycle),                      0),
 	DEF_OPT_INT32("autorestartseconds"            , OFS(autorestartseconds),              0),
 	DEF_OPT_INT8("restartforresetcycle"           , OFS(restartforresetcycle),            0),
