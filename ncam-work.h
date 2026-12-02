@@ -21,6 +21,7 @@ enum actions
 #endif
 #if defined(WITH_SENDCMD) && defined(READER_VIDEOGUARD)
 	ACTION_READER_SENDCMD      = 15,    // wr15
+	ACTION_READER_GBOX_HELLO   = 15,    // wr15
 #endif
 	// Client actions
 	ACTION_CLIENT_UDP          = 22,    // wc22
