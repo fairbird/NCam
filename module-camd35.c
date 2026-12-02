@@ -661,11 +661,6 @@ static void camd35_send_dcw(struct s_client *client, ECM_REQUEST *er)
 		// Send CW
 		if((er->rc < E_NOTFOUND) || (er->rc == E_FAKE))
 		{
-			if(buf[0] == 3)
-			{
-				memmove(buf + 20 + 16, buf + 20 + buf[1], 0x34);
-			}
-
 #ifdef CS_CACHEEX_AIO
 			if(er->localgenerated && client->c35_extmode > 1)
 			{
@@ -712,6 +707,11 @@ static void camd35_process_ecm(uint8_t *buf, int buflen)
 		return;
 	}
 
+	if(buf[0] == 3 && (buf[1] < ecmlen || 20 + buf[1] + 0x34 > buflen))
+	{
+		return;
+	}
+
 	if(!(er = get_ecmtask()))
 	{
 		return;
@@ -719,16 +719,19 @@ static void camd35_process_ecm(uint8_t *buf, int buflen)
 
 	er->ecmlen = ecmlen;
 
-	if(!cs_malloc(&er->src_data, 0x34 + 20 + er->ecmlen))
+	// Response needs at most 20-byte header + 16-byte CW + 0x34-byte CMD04 trailer
+	if(!cs_malloc(&er->src_data, 20 + 16 + 0x34))
 	{
 		NULLFREE(er);
 		return;
 	}
 
-	int32_t copylen = 0x34 + 20 + er->ecmlen;
-	if(copylen > buflen)
-		{ copylen = buflen; } // src_data is zeroed, do not read past the received data
-	memcpy(er->src_data, buf, copylen); // save request
+	uint8_t *src_data = er->src_data;
+	memcpy(src_data, buf, 20); // save request header
+	if(buf[0] == 3)
+	{
+		memcpy(src_data + 20 + 16, buf + 20 + buf[1], 0x34); // save cascading trailer in CMD04 position
+	}
 	er->srvid = b2i(2, buf + 8);
 	er->caid = b2i(2, buf + 10);
 	er->prid = b2i(4, buf + 12);
