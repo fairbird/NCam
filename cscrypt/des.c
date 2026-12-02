@@ -521,7 +521,10 @@ int8_t des_is_weak_key(const uint8_t* key)
 
 static uint32_t Get32bits(const uint8_t* key, int32_t kindex)
 {
-	return(((key[kindex+3]&0xff)<<24) + ((key[kindex+2]&0xff)<<16) + ((key[kindex+1]&0xff)<<8) + (key[kindex]&0xff));
+	return ((uint32_t)key[kindex + 3] << 24)
+		| ((uint32_t)key[kindex + 2] << 16)
+		| ((uint32_t)key[kindex + 1] << 8)
+		| key[kindex];
 }
 
 int8_t des_set_key(const uint8_t* key, uint32_t* schedule)
