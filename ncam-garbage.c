@@ -93,7 +93,7 @@ void add_garbage(void *data)
 		return;
 	}
 
-	uint32_t bucket;
+	uint32_t bucket = 0;
 	if(!garbage_add_ref(&bucket))
 	{
 		NULLFREE(data);
@@ -170,20 +170,20 @@ static void garbage_collector(void)
 		{
 			cs_writelock(__func__, &garbage_lock[i]);
 			struct cs_garbage *expired = NULL;
-			struct cs_garbage **link = &garbage_first[i];
+			struct cs_garbage **cursor = &garbage_first[i];
 
-			while((garbage = *link))
+			while((garbage = *cursor))
 			{
 				// Failed timestamp reads leave the entry for shutdown cleanup.
 				if(garbage->time != (time_t)-1 && garbage->time < deltime)
 				{
-					*link = garbage->next;
+					*cursor = garbage->next;
 					garbage->next = expired;
 					expired = garbage;
 				}
 				else
 				{
-					link = &garbage->next;
+					cursor = &garbage->next;
 				}
 			}
 
