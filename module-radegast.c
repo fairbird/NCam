@@ -315,12 +315,19 @@ static int32_t radegast_send_ecm(struct s_client *client, ECM_REQUEST *er)
 	return ((n < 1) ? (-1) : 0);
 }
 
-int32_t radegast_cli_init(struct s_client *cl)
+static int32_t radegast_connect_client(struct s_client *cl)
 {
 	int32_t handle;
 
+	if(!cl || !cl->reader)
+		{ return -1; }
+
+	if(cl->reader->tcp_connected >= 2 && cl->udp_fd)
+		{ return 0; }
+
 	handle = network_tcp_connection_open(cl->reader);
-	if(handle < 0) { return -1; }
+	if(handle < 0)
+		{ return -1; }
 
 	cs_log("radegast: proxy %s:%d (fd=%d)", cl->reader->device, cl->reader->r_port, cl->udp_fd);
 
@@ -332,7 +339,26 @@ int32_t radegast_cli_init(struct s_client *cl)
 
 	cl->pfd = cl->udp_fd;
 
-	return (0);
+	return 0;
+}
+
+int32_t radegast_cli_init(struct s_client *cl)
+{
+	if(!cl || !cl->reader)
+		{ return -1; }
+
+	if(cl->reader->r_port <= 0)
+	{
+		rdr_log(cl->reader, "invalid port %d for server %s", cl->reader->r_port, cl->reader->device);
+		return -1;
+	}
+
+	// Attempt an initial connection, but keep local initialization intact on
+	// transient DNS or socket failures so demand-driven ECMs and idle reconnects
+	// can recover later.
+	radegast_connect_client(cl);
+
+	return 0;
 }
 
 static void radegast_server_init(struct s_client *cl)
@@ -351,7 +377,7 @@ static int32_t radegast_connect(void)
 {
 	struct s_client *cl = cur_client();
 
-	if(cl->reader->tcp_connected < 2 && radegast_cli_init(cl) < 0)
+	if(cl->reader->tcp_connected < 2 && radegast_connect_client(cl) < 0)
 		{ return 0; }
 
 	if(!cl->udp_fd)
@@ -371,7 +397,7 @@ void radegast_idle(void)
 	{
 		int32_t time_diff;
 		time_diff = llabs(now - rdr->last_s);
-		if(time_diff > (rdr->tcp_ito))
+		if(rdr->tcp_connected && time_diff > (rdr->tcp_ito))
 		{
 			network_tcp_connection_close(rdr, "inactivity");
 			return;

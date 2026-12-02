@@ -22,7 +22,9 @@ typedef struct
 	pthread_mutex_t conn_mutex;
 	LLIST *post_contexts;
 	LLIST *ecm_q;
+	LLIST *ignored_contexts;
 #ifdef WITH_SSL
+	SSL_CTX *ssl_context;
 	SSL *ssl_handle;
 #endif
 } s_ghttp;
@@ -35,27 +37,31 @@ typedef struct
 	uint16_t pid;
 } s_ca_context;
 
-static LLIST *ghttp_ignored_contexts;
-#ifdef WITH_SSL
-static SSL_CTX *ghttp_ssl_context;
-#endif
-
 static int32_t _ghttp_post_ecmdata(struct s_client *client, ECM_REQUEST *er);
 
 #ifdef WITH_SSL
+static void _ssl_cleanup_handle(s_ghttp *context, bool do_shutdown)
+{
+	if(!context || !context->ssl_handle)
+	{
+		return;
+	}
+	if(do_shutdown)
+	{
+		SSL_shutdown(context->ssl_handle);
+	}
+	SSL_free(context->ssl_handle);
+	context->ssl_handle = NULL;
+}
+
 static bool _ssl_connect(struct s_client *client, int32_t fd)
 {
 	s_ghttp *context = (s_ghttp *)client->ghttp;
 
-	if(context->ssl_handle) // cleanup previous
-	{
-		SSL_shutdown(context->ssl_handle);
-		SSL_free(context->ssl_handle);
-	}
-
+	_ssl_cleanup_handle(context, false);
 	cs_log_dbg(D_CLIENT, "%s: trying ssl...", client->reader->label);
 
-	context->ssl_handle = SSL_new(ghttp_ssl_context);
+	context->ssl_handle = SSL_new(context->ssl_context);
 	if(context->ssl_handle == NULL)
 	{
 		ERR_print_errors_fp(stderr);
@@ -70,6 +76,7 @@ static bool _ssl_connect(struct s_client *client, int32_t fd)
 #if OPENSSL_VERSION_NUMBER < 0x1010005fL
 		ERR_remove_state(0);
 #endif
+		_ssl_cleanup_handle(context, false);
 		return false;
 	}
 	if(SSL_connect(context->ssl_handle) != 1)
@@ -78,6 +85,8 @@ static bool _ssl_connect(struct s_client *client, int32_t fd)
 #if OPENSSL_VERSION_NUMBER < 0x1010005fL
 		ERR_remove_state(0);
 #endif
+		_ssl_cleanup_handle(context, false);
+		return false;
 	}
 
 	if(context->ssl_handle)
@@ -90,22 +99,82 @@ static bool _ssl_connect(struct s_client *client, int32_t fd)
 }
 #endif
 
-int32_t ghttp_client_init(struct s_client *cl)
+static int32_t ghttp_connect(struct s_client *cl)
 {
 	int32_t handle;
-	char *str = NULL;
 
-	ghttp_ignored_contexts = ll_create("ignored contexts");
-#ifdef WITH_SSL
-	ghttp_ssl_context = SSL_CTX_new(SSLv23_client_method());
-	if(ghttp_ssl_context == NULL)
+	if(!cl || !cl->reader || !cl->ghttp)
 	{
-		ERR_print_errors_fp(stderr);
-#if OPENSSL_VERSION_NUMBER < 0x1010005fL
-		ERR_remove_state(0);
+		return -1;
+	}
+
+	s_ghttp *context = (s_ghttp *)cl->ghttp;
+
+	if(cl->udp_fd)
+	{
+#ifdef WITH_SSL
+		_ssl_cleanup_handle(context, true);
+#endif
+		network_tcp_connection_close(cl->reader, "re-init");
+	}
+
+	handle = network_tcp_connection_open(cl->reader);
+	if(handle < 0)
+	{
+		return -1;
+	}
+
+	ll_clear(context->ecm_q);
+
+	if(cl->reader->ghttp_use_ssl)
+	{
+#ifdef WITH_SSL
+		if(context->ssl_context == NULL)
+		{
+			network_tcp_connection_close(cl->reader, "ssl context missing");
+			return -1;
+		}
+
+		if(_ssl_connect(cl, handle))
+		{
+			cl->crypted = 1;
+		}
+		else
+		{
+			network_tcp_connection_close(cl->reader, "ssl failed");
+			block_connect(cl->reader);
+			return -1;
+		}
+#else
+		network_tcp_connection_close(cl->reader, "no ssl support");
+		return -1;
 #endif
 	}
+
+	cl->reader->tcp_connected = 2;
+	cl->reader->card_status = CARD_INSERTED;
+	cl->reader->last_g = cl->reader->last_s = time((time_t *)0);
+	cl->pfd = cl->udp_fd;
+
+	return 0;
+}
+
+int32_t ghttp_client_init(struct s_client *cl)
+{
+	char *str = NULL;
+
+	if(!cl || !cl->reader)
+	{
+		return -1;
+	}
+
+	if(cl->reader->ghttp_use_ssl)
+	{
+#ifndef WITH_SSL
+		cs_log("%s: use_ssl set but no ssl support available, aborting...", cl->reader->label);
+		return -1;
 #endif
+	}
 
 	if(cl->reader->r_port == 0)
 	{
@@ -120,62 +189,45 @@ int32_t ghttp_client_init(struct s_client *cl)
 		snprintf(cl->reader->device, sizeof(cl->reader->device), "%.115s.appspot.com", host);
 	}
 
-	cs_log("%s: init google cache client %s:%d (fd=%d)", cl->reader->label, cl->reader->device, cl->reader->r_port, cl->udp_fd);
-
-	if(cl->udp_fd)
-	{
-		network_tcp_connection_close(cl->reader, "re-init");
-	}
-
-	handle = network_tcp_connection_open(cl->reader);
-	if(handle < 0)
-	{
-		return -1;
-	}
-
-	cl->reader->tcp_connected = 2;
-	cl->reader->card_status = CARD_INSERTED;
-	cl->reader->last_g = cl->reader->last_s = time((time_t *)0);
-
-	cl->pfd = cl->udp_fd;
 	if(!cl->ghttp)
 	{
-		if(!cs_malloc(&(cl->ghttp), sizeof(s_ghttp)))
+		s_ghttp *context;
+		if(!cs_malloc(&context, sizeof(s_ghttp)))
 		{
 			return -1;
 		}
-		memset(cl->ghttp, 0, sizeof(s_ghttp));
-		((s_ghttp *)cl->ghttp)->post_contexts = ll_create("post contexts");
-		((s_ghttp *)cl->ghttp)->ecm_q = ll_create("ecm queue");
-	}
-	else
-	{
-		ll_clear(((s_ghttp *)cl->ghttp)->ecm_q);
-	}
-
-	if(cl->reader->ghttp_use_ssl)
-	{
-#ifndef WITH_SSL
-		cs_log("%s: use_ssl set but no ssl support available, aborting...", cl->reader->label);
-		return -1;
-#endif
+		SAFE_MUTEX_INIT(&context->conn_mutex, NULL);
+		context->post_contexts = ll_create("post contexts");
+		context->ecm_q = ll_create("ecm queue");
+		context->ignored_contexts = ll_create("ignored contexts");
 #ifdef WITH_SSL
-		if(ghttp_ssl_context == NULL)
+		if(cl->reader->ghttp_use_ssl)
 		{
-			return -1;
-		}
-
-		if(_ssl_connect(cl, handle))
-		{
-			cl->crypted = 1;
-		}
-		else
-		{
-			network_tcp_connection_close(cl->reader, "ssl failed");
-			return -1;
+			context->ssl_context = SSL_CTX_new(SSLv23_client_method());
+			if(context->ssl_context == NULL)
+			{
+				ERR_print_errors_fp(stderr);
+#if OPENSSL_VERSION_NUMBER < 0x1010005fL
+				ERR_remove_state(0);
+#endif
+				ll_destroy(&context->ecm_q);
+				ll_destroy_data(&context->post_contexts);
+				ll_destroy_data(&context->ignored_contexts);
+				pthread_mutex_destroy(&context->conn_mutex);
+				NULLFREE(context);
+				return -1;
+			}
 		}
 #endif
+		cl->ghttp = context;
 	}
+
+
+	cs_log("%s: init google cache client %s:%d (fd=%d)", cl->reader->label, cl->reader->device, cl->reader->r_port, cl->udp_fd);
+
+	// Attempt an initial connection, but keep local initialization intact on
+	// transient DNS, TCP, or TLS failures so demand-driven requests can recover.
+	ghttp_connect(cl);
 
 	return 0;
 }
@@ -192,27 +244,56 @@ static uint32_t javastring_hashcode(uint8_t *input, int32_t len)
 
 static int32_t ghttp_send_int(struct s_client *client, uint8_t *buf, int32_t l)
 {
+	s_ghttp *context = (s_ghttp *)client->ghttp;
+	int32_t ret;
+
+	if(!context)
+	{
+		return -1;
+	}
+
 	cs_log_dbg(D_CLIENT, "%s: sending %d bytes", client->reader->label, l);
 	if(!client->pfd)
 	{
-		// disconnected? try reinit.
+		// disconnected? try reconnect.
 		cs_log_dbg(D_CLIENT, "%s: disconnected?", client->reader->label);
-		ghttp_client_init(client);
+		if(ghttp_connect(client) < 0)
+		{
+			return -1;
+		}
 	}
 
 #ifdef WITH_SSL
-	s_ghttp *context = (s_ghttp *)client->ghttp;
 	if(client->reader->ghttp_use_ssl)
 	{
-		return SSL_write(context->ssl_handle, buf, l);
+		if(!context->ssl_handle)
+		{
+			return -1;
+		}
+		ret = SSL_write(context->ssl_handle, buf, l);
+		if(ret <= 0)
+		{
+			_ssl_cleanup_handle(context, false);
+			network_tcp_connection_close(client->reader, "ssl send error");
+		}
+		return ret;
 	}
 #endif
-	return send(client->pfd, buf, l, 0);
+	ret = send(client->pfd, buf, l, 0);
+	if(ret <= 0)
+	{
+		network_tcp_connection_close(client->reader, "send error");
+	}
+	return ret;
 }
 
 static int32_t ghttp_send(struct s_client *client, uint8_t *buf, int32_t l)
 {
 	s_ghttp *context = (s_ghttp *)client->ghttp;
+	if(!context)
+	{
+		return -1;
+	}
 	SAFE_MUTEX_LOCK(&context->conn_mutex);
 	int32_t ret = ghttp_send_int(client, buf, l);
 	SAFE_MUTEX_UNLOCK(&context->conn_mutex);
@@ -224,6 +305,11 @@ static int32_t ghttp_recv_int(struct s_client *client, uint8_t *buf, int32_t l)
 	int32_t n = -1;
 	s_ghttp *context = (s_ghttp *)client->ghttp;
 
+	if(!context)
+	{
+		return -1;
+	}
+
 	if(!client->pfd)
 	{
 		ll_clear(context->ecm_q);
@@ -233,6 +319,10 @@ static int32_t ghttp_recv_int(struct s_client *client, uint8_t *buf, int32_t l)
 	if(client->reader->ghttp_use_ssl)
 	{
 #ifdef WITH_SSL
+		if(!context->ssl_handle)
+		{
+			return -1;
+		}
 		n = SSL_read(context->ssl_handle, buf, l);
 #endif
 	}
@@ -265,6 +355,10 @@ static int32_t ghttp_recv_int(struct s_client *client, uint8_t *buf, int32_t l)
 static int32_t ghttp_recv(struct s_client *client, uint8_t *buf, int32_t l)
 {
 	s_ghttp *context = (s_ghttp *)client->ghttp;
+	if(!context)
+	{
+		return -1;
+	}
 	SAFE_MUTEX_LOCK(&context->conn_mutex);
 	int32_t ret = ghttp_recv_int(client, buf, l);
 	SAFE_MUTEX_UNLOCK(&context->conn_mutex);
@@ -351,7 +445,7 @@ static bool _swap_hosts(s_ghttp *context)
 	context->fallback_id = tmp;
 	NULLFREE(context->session_id);
 	ll_clear(context->ecm_q);
-	ll_clear_data(ghttp_ignored_contexts);
+	ll_clear_data(context->ignored_contexts);
 	return true;
 }
 
@@ -439,7 +533,7 @@ static int32_t ghttp_recv_chk(struct s_client *client, uint8_t *dcw, int32_t *rc
 		{
 			cs_log_dbg(D_CLIENT, "%s: redirected...", client->reader->label);
 			NULLFREE(context->session_id);
-			ll_clear_data(ghttp_ignored_contexts);
+			ll_clear_data(context->ignored_contexts);
 			ll_clear(context->ecm_q);
 			return -1;
 		}
@@ -547,7 +641,7 @@ static int32_t ghttp_recv_chk(struct s_client *client, uint8_t *dcw, int32_t *rc
 
 			if(sscanf(hdrstr, "%4x-%4x-%4x", &onid, &tsid, &sid) == 3)
 			{
-				_set_pids_status(ghttp_ignored_contexts, onid, tsid, sid, content, clen);
+				_set_pids_status(context->ignored_contexts, onid, tsid, sid, content, clen);
 			}
 			NULLFREE(hdrstr);
 			return -1;
@@ -559,9 +653,9 @@ static int32_t ghttp_recv_chk(struct s_client *client, uint8_t *dcw, int32_t *rc
 	if(data)
 	{
 		cs_log_dbg(D_CLIENT, "%s: clearing local ignore list (size %d)",
-				client->reader->label, ll_count(ghttp_ignored_contexts));
+				client->reader->label, ll_count(context->ignored_contexts));
 
-		ll_clear_data(ghttp_ignored_contexts);
+		ll_clear_data(context->ignored_contexts);
 	}
 
 	// switch back to cache get after rapid ecm response (arbitrary atm), only effect is a slight bw save for client
@@ -695,9 +789,13 @@ static int32_t _ghttp_post_ecmdata(struct s_client *client, ECM_REQUEST *er)
 	return ret;
 }
 
-static bool _is_pid_ignored(ECM_REQUEST *er)
+static bool _is_pid_ignored(s_ghttp *context, ECM_REQUEST *er)
 {
 	s_ca_context *ignore;
+	if(!context || !context->ignored_contexts)
+	{
+		return false;
+	}
 	if(cs_malloc(&ignore, sizeof(s_ca_context)))
 	{
 		ignore->onid = er->onid;
@@ -705,7 +803,7 @@ static bool _is_pid_ignored(ECM_REQUEST *er)
 		ignore->sid = er->srvid;
 		ignore->pid = er->pid;
 
-		if(ll_contains_data(ghttp_ignored_contexts, ignore, sizeof(s_ca_context)))
+		if(ll_contains_data(context->ignored_contexts, ignore, sizeof(s_ca_context)))
 		{
 			NULLFREE(ignore);
 			return true;
@@ -721,9 +819,15 @@ static bool _is_pid_ignored(ECM_REQUEST *er)
 static int32_t ghttp_send_ecm(struct s_client *client, ECM_REQUEST *er)
 {
 	uint32_t hash;
+	int32_t ret;
 	s_ghttp *context = (s_ghttp *)client->ghttp;
 
-	if(_is_pid_ignored(er))
+	if(!context)
+	{
+		return -1;
+	}
+
+	if(_is_pid_ignored(context, er))
 	{
 		cs_log_dbg(D_CLIENT, "%s: ca context found in ignore list, ecm blocked: %x-%x-%x pid %x",
 				client->reader->label, er->onid, er->tsid, er->srvid, er->pid);
@@ -732,20 +836,25 @@ static int32_t ghttp_send_ecm(struct s_client *client, ECM_REQUEST *er)
 
 	if(!context->host_id) { context->host_id = (uint8_t *)cs_strdup(client->reader->device); }
 
-	ll_append(context->ecm_q, er);
-	if(ll_count(context->ecm_q) > 1)
-	{
-		cs_log_dbg(D_CLIENT, "%s: %d simultaneous ecms...", client->reader->label, ll_count(context->ecm_q));
-	}
-
 	if(_is_post_context(context->post_contexts, er, false))
 	{
-		_ghttp_post_ecmdata(client, er);
+		ret = _ghttp_post_ecmdata(client, er);
 	}
 	else
 	{
 		hash = javastring_hashcode(er->ecm + 3, er->ecmlen - 3);
-		_ghttp_http_get(client, hash, er->ecm[0] == 0x81);
+		ret = _ghttp_http_get(client, hash, er->ecm[0] == 0x81);
+	}
+
+	if(ret <= 0)
+	{
+		return -1;
+	}
+
+	ll_append(context->ecm_q, er);
+	if(ll_count(context->ecm_q) > 1)
+	{
+		cs_log_dbg(D_CLIENT, "%s: %d simultaneous ecms...", client->reader->label, ll_count(context->ecm_q));
 	}
 
 	return 0;
@@ -754,8 +863,6 @@ static int32_t ghttp_send_ecm(struct s_client *client, ECM_REQUEST *er)
 static void ghttp_cleanup(struct s_client *client)
 {
 	s_ghttp *context = (s_ghttp *)client->ghttp;
-
-	ll_destroy_data(&ghttp_ignored_contexts);
 
 	if(context)
 	{
@@ -766,14 +873,16 @@ static void ghttp_cleanup(struct s_client *client)
 		ll_destroy_data(&context->post_contexts);
 
 #ifdef WITH_SSL
-		if(context->ssl_handle)
+		_ssl_cleanup_handle(context, client->pfd > 0);
+		if(context->ssl_context)
 		{
-			SSL_shutdown(context->ssl_handle);
-			SSL_free(context->ssl_handle);
+			SSL_CTX_free(context->ssl_context);
+			context->ssl_context = NULL;
 		}
-		SSL_CTX_free(ghttp_ssl_context);
 #endif
+		pthread_mutex_destroy(&context->conn_mutex);
 		NULLFREE(context);
+		client->ghttp = NULL;
 	}
 }
 

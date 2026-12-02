@@ -653,6 +653,7 @@ static int32_t scam_client_init(struct s_client *cl)
 	}
 
 	if(!cl->scam && !cs_malloc(&cl->scam, sizeof(struct scam_data))) {
+		network_tcp_connection_close(cl->reader, "alloc error");
 		return 0;
 	}
 
