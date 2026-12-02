@@ -653,11 +653,6 @@ function updateUserpage(data) {
 			if (!is_nopoll('usercol21')) {
 				$(uid + " td.usercol21").text(item.user.stats.n_requ_m);
 			}
-			if (!is_nopoll('usercol20')) {
-				$(uid + " td.usercol20")
-					.attr('title', item.user.expview)
-					.text(item.user.stats.expdate);
-			}
 			break;
 
 		case 'connected':
@@ -789,6 +784,12 @@ function updateUserpage(data) {
 				}
 			}
 			break;
+		}
+
+		if (!is_nopoll('usercol20')) {
+			$(uid + " td.usercol20")
+				.attr('title', item.user.expview)
+				.text(item.user.expdate);
 		}
 
 		if (typeof custompoll == 'function') {
@@ -1418,8 +1419,9 @@ function updateStatuspage(data) {
 					.html(item.times.online.toHHMMSS() + '<br>' + item.times.idle.toHHMMSS())
 					.attr('title', 'Login: ' + item.times.loginfmt);
 			} else {
+				var loginParts = item.times.loginfmt.split(/\s+/);
 				$(uid + " > td.statuscol15")
-					.html(item.times.loginfmt.substring(0, 8) + '<br>' + item.times.loginfmt.substring(10, 18))
+					.html(loginParts.length > 1 ? loginParts[0] + '<br>' + loginParts[1] : item.times.loginfmt)
 					.attr('title', 'Online: ' + item.times.online.toHHMMSS() + '\nIDLE: ' + item.times.idle.toHHMMSS());
 			}
 		}
