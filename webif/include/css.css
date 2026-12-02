@@ -333,7 +333,19 @@ table#cachexstats {
 td.subservice {}
 table.subservicetable {
 	width:100%;
-	background-color:#FFF
+	background-color:#FFF;
+	border-spacing:0
+}
+table.subservicetable td {
+	border-top:1px solid #FFF;
+	border-left:1px solid #FFF
+}
+table.subservicetable th {
+	border-left:1px solid #FFF
+}
+table.subservicetable th:first-child,
+table.subservicetable td:first-child {
+	border-left:0
 }
 .invisible table tr,
 .invisible table td {
@@ -621,13 +633,13 @@ div.footer .top_link {
 div.footer .top_link a:after {
 	content:" \25B2"
 }
-DIV.bottom_link {
+div.bottom_link {
 	position:absolute;
 	top:6px;
 	right:10px;
 	font-weight:bold
 }
-DIV.bottom_link a:after {
+div.bottom_link a:after {
 	content:" \25BC"
 }
 div.footer li {
