@@ -1708,7 +1708,7 @@ struct s_reader
 #endif
 	int32_t         typ;
 	char            label[64];
-#ifdef WEBIF
+#if defined(WEBIF) || defined(MODULE_GBOX)
 	char            *description;
 #endif
 	char            device[128];
