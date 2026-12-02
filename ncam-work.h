@@ -20,7 +20,7 @@ enum actions
 	ACTION_READER_RENEW_SK     = 14,    // wr14
 #endif
 	ACTION_READER_SENDCMD      = 15,    // wr15
-	ACTION_READER_GBOX_HELLO   = 15,    // wr15
+	ACTION_READER_GBOX_HELLO   = 16,    // wr16
 	// Client actions
 	ACTION_CLIENT_UDP          = 22,    // wc22
 	ACTION_CLIENT_TCP          = 23,    // wc23
