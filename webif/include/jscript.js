@@ -140,7 +140,7 @@ String.prototype.toHHMMSS = function () {
 	if (seconds < 10) {
 		seconds = "0" + seconds;
 	}
-	var time = days + hours + ':' + minutes + ':' + seconds;
+	var time = years + days + hours + ':' + minutes + ':' + seconds;
 	return time;
 }
 
@@ -1719,12 +1719,10 @@ $(document).ready(function () {
 		var wikihref = "http://www.lonasdigital.com/wiki/NCam/" + language + "/Config/ncam." + ncamconf + "#";
 		$("form table a").click(function () {
 			if (!$(this).attr("href") && !$(this).attr("name")) {
-				if ($(this).data('p')) {
-					var parm = $(this).data('p');
-				} else {
-					var parm = $(this).parent().next().find("input,select,textarea").attr('name');
+				var parm = $(this).data('p') || $(this).parent().find("input,select,textarea").attr('name') || $(this).parent().next().find("input,select,textarea").attr('name');
+				if (parm) {
+					window.open(wikihref + parm);
 				}
-				window.open(wikihref + parm);
 			}
 		});
 	}*/
