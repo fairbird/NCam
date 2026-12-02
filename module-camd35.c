@@ -339,61 +339,71 @@ static int32_t camd35_recv(struct s_client *client, uint8_t *buf, int32_t l)
 
 				n = boundary(4, n + 20 + buflen);
 
-				if(!(client->is_udp && client->typ == 'c') && (rs < n) && ((n - 32) > 0))
+				if(!client->is_udp)
 				{
-					//len = cs_recv(client->udp_fd, buf+32, n-32, 0); // read the rest of the packet
-
-					int32_t tot = n - 32;
-					int32_t readed = 0;
-					len = 0;
-
-					do
+					if(n > l) // the announced size comes from decrypted content, never trust it
 					{
-						readed = cs_recv(client->udp_fd, buf + 32 + len, tot, 0); // read the rest of the packet
-						if(readed < 0)
-						{
-							if(errno == EINTR)
-							{
-								continue; // try again in case of interrupt
-							}
-
-							if(errno == EAGAIN)
-							{
-								continue; // EAGAIN needs select procedure again
-							}
-
-							cs_log_dbg(client->typ == 'c' ? D_CLIENT : D_READER, "ERROR: %s (errno=%d %s)",
-										__func__, errno, strerror(errno));
-							break;
-						}
-
-						if(readed == 0) // nothing to read left
-						{
-							break;
-						}
-
-						if(readed > 0) // received something, add it
-						{
-							tot -= readed;
-							len += readed;
-						}
-					}
-					while(tot != 0);
-
-
-					if(len > 0)
-					{
-						rs += len;
-						aes_decrypt(client->aes_keys, buf + 32, len);
-					}
-
-					if(len < 0)
-					{
-						rc = -1;
+						rc = -6;
 						goto out;
 					}
-				}
 
+					if((rs < n) && ((n - 32) > 0))
+					{
+						//len = cs_recv(client->udp_fd, buf+32, n-32, 0); // read the rest of the packet
+
+						int32_t tot = n - 32;
+						int32_t readed = 0;
+						len = 0;
+
+						do
+						{
+							readed = cs_recv(client->udp_fd, buf + 32 + len, tot, 0); // read the rest of the packet
+							if(readed < 0)
+							{
+								if(errno == EINTR)
+								{
+									continue; // try again in case of interrupt
+								}
+
+								if(errno == EAGAIN)
+								{
+									continue; // EAGAIN needs select procedure again
+								}
+
+								cs_log_dbg(client->typ == 'c' ? D_CLIENT : D_READER, "ERROR: %s (errno=%d %s)",
+											__func__, errno, strerror(errno));
+								break;
+							}
+
+							if(readed == 0) // nothing to read left
+							{
+								break;
+							}
+
+							if(readed > 0) // received something, add it
+							{
+								tot -= readed;
+								len += readed;
+							}
+						}
+						while(tot != 0);
+
+						if(len > 0)
+						{
+							rs += len;
+							if(tot == 0)
+							{
+								aes_decrypt(client->aes_keys, buf + 32, len);
+							}
+						}
+
+						if(len < 0)
+						{
+							rc = -1;
+							goto out;
+						}
+					}
+				}
 				cs_log_dump_dbg(client->typ == 'c' ? D_CLIENT : D_READER, buf, rs, "received %d bytes from %s",
 								rs, remote_txt());
 
@@ -464,6 +474,10 @@ out:
 
 		case -5:
 			cs_log_dbg(client->typ == 'c' ? D_CLIENT : D_READER, "connection closed");
+			break;
+
+		case -6:
+			cs_log("packet is too big (announced %d bytes, buffer is %d bytes)", n, l);
 			break;
 
 		//default:
@@ -711,7 +725,10 @@ static void camd35_process_ecm(uint8_t *buf, int buflen)
 		return;
 	}
 
-	memcpy(er->src_data, buf, 0x34 + 20 + er->ecmlen); // save request
+	int32_t copylen = 0x34 + 20 + er->ecmlen;
+	if(copylen > buflen)
+		{ copylen = buflen; } // src_data is zeroed, do not read past the received data
+	memcpy(er->src_data, buf, copylen); // save request
 	er->srvid = b2i(2, buf + 8);
 	er->caid = b2i(2, buf + 10);
 	er->prid = b2i(4, buf + 12);
