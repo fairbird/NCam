@@ -19,7 +19,9 @@ enum actions
 #ifdef READER_NAGRA_MERLIN
 	ACTION_READER_RENEW_SK     = 14,    // wr14
 #endif
+#if defined(WITH_SENDCMD) && defined(READER_VIDEOGUARD)
 	ACTION_READER_SENDCMD      = 15,    // wr15
+#endif
 	ACTION_READER_GBOX_HELLO   = 16,    // wr16
 	// Client actions
 	ACTION_CLIENT_UDP          = 22,    // wc22
