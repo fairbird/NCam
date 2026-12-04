@@ -1493,12 +1493,12 @@ static void parallelfactor_fn(const char *token, char *value, void *setting, FIL
 			{
 				*sep = '\0';  // Split at separator
 				int32_t integer_part = atoi(tmp);
-				float frac = 0.0f, div = 10.0f;
+				float frac = 0.0f, divisor = 10.0f;
 				char *p;
 				for(p = sep + 1; *p >= '0' && *p <= '9'; p++)
 				{
-					frac += (float)(*p - '0') / div;
-					div *= 10.0f;
+					frac += (float)(*p - '0') / divisor;
+					divisor *= 10.0f;
 				}
 				rdr->parallelfactor = (integer_part < 0 || tmp[0] == '-') ? -1.0f : (float)integer_part + frac;
 			}
