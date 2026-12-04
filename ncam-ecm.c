@@ -151,8 +151,11 @@ void ecm_cache_cleanup(bool force)
  */
 static inline int32_t get_pending_size(struct s_reader *rdr)
 {
-	return (rdr && rdr->parallel_slots_prov && rdr->parallel_slots_prov_size > 0)
-		? rdr->parallel_slots_prov_size : 0;
+	// parallelfactor <= 0 means no pending slots (disabled or not configured)
+	if(rdr->parallelfactor <= 0.0f)
+		return 0;
+	int32_t size = (int32_t)(rdr->maxparallel * rdr->parallelfactor + 0.5f);
+	return (size < 1) ? 1 : size;
 }
 
 /**
@@ -272,17 +275,16 @@ static void clear_blocked_services(struct s_reader *rdr)
  */
 static int32_t reader_cleanup_slots_nolock(struct s_reader *rdr, struct timeb *now)
 {
-	if(!rdr || rdr->maxparallel <= 0 || !rdr->parallel_slots || rdr->parallel_slots_size <= 0)
+	if(!rdr || rdr->maxparallel <= 0)
 		return 0;
 
 	int32_t i;
-	int32_t active_size = rdr->parallel_slots_size;
 	int32_t active_count = 0;
 	int32_t pending_count = 0;
 	int32_t free_active = -1;  // First empty slot in active array
 
 	// Pass 1: Clean expired slots in active array, count active
-	for(i = 0; i < active_size; i++)
+	for(i = 0; i < rdr->maxparallel; i++)
 	{
 		if(rdr->parallel_slots[i].srvid == 0)
 		{
@@ -332,7 +334,7 @@ static int32_t reader_cleanup_slots_nolock(struct s_reader *rdr, struct timeb *n
 
 	// Pass 3: Upgrade pending to active if space available (FIFO)
 	// This handles the zapping case: old service expired, new one can be promoted
-	while(active_count < active_size && pending_count > 0)
+	while(active_count < rdr->maxparallel && pending_count > 0)
 	{
 		// Find oldest pending (largest age = first to arrive = FIFO upgrade)
 		int32_t oldest_idx = -1;
@@ -357,7 +359,7 @@ static int32_t reader_cleanup_slots_nolock(struct s_reader *rdr, struct timeb *n
 		// Find empty slot in active array
 		if(free_active < 0)
 		{
-			for(i = 0; i < active_size; i++)
+			for(i = 0; i < rdr->maxparallel; i++)
 			{
 				if(rdr->parallel_slots[i].srvid == 0)
 				{
@@ -384,7 +386,7 @@ static int32_t reader_cleanup_slots_nolock(struct s_reader *rdr, struct timeb *n
 
 	// If active slots are now available, clear blocked list
 	// This allows previously blocked clients to try again
-	if(active_count < active_size)
+	if(active_count < rdr->maxparallel)
 	{
 		clear_blocked_services(rdr);
 	}
@@ -402,17 +404,16 @@ static int32_t reader_cleanup_slots_nolock(struct s_reader *rdr, struct timeb *n
  */
 static void reader_drop_pending_nolock(struct s_reader *rdr, struct timeb *now)
 {
-	if(!rdr || rdr->maxparallel <= 0 || !rdr->parallel_slots || rdr->parallel_slots_size <= 0)
+	if(!rdr || rdr->maxparallel <= 0)
 		return;
 
 	// Count active and pending
 	int32_t i;
-	int32_t active_size = rdr->parallel_slots_size;
 	int32_t active_count = 0;
 	int32_t pending_count = 0;
 	int32_t pending_size = get_pending_size(rdr);
 
-	for(i = 0; i < active_size; i++)
+	for(i = 0; i < rdr->maxparallel; i++)
 	{
 		if(rdr->parallel_slots[i].srvid != 0)
 			active_count++;
@@ -424,7 +425,7 @@ static void reader_drop_pending_nolock(struct s_reader *rdr, struct timeb *now)
 	}
 
 	// Drop pending if active array is full (FIFO - oldest dropped first)
-	while(active_count >= active_size && pending_count > 0)
+	while(active_count >= rdr->maxparallel && pending_count > 0)
 	{
 		// Find oldest pending (largest age = first to arrive = drop first)
 		int32_t oldest_idx = -1;
@@ -468,22 +469,15 @@ static void reader_drop_pending_nolock(struct s_reader *rdr, struct timeb *now)
  */
 static int8_t reader_has_capacity(struct s_reader *rdr, uint16_t srvid, struct s_client *client)
 {
-	if(!rdr || rdr->maxparallel <= 0 || !rdr->parallel_lock.name || !rdr->parallel_slots || rdr->parallel_slots_size <= 0)
-		return 1;  // unlimited or not yet allocated
+	if(!rdr || rdr->maxparallel <= 0)
+		return 1;  // unlimited
 
 	cs_readlock(__func__, &rdr->parallel_lock);
-
-	if(!rdr->parallel_slots || rdr->parallel_slots_size <= 0)
-	{
-		cs_readunlock(__func__, &rdr->parallel_lock);
-		return 1;
-	}
 
 	struct timeb now;
 	cs_ftime(&now);
 
 	int32_t i;
-	int32_t active_size = rdr->parallel_slots_size;
 	int32_t pending_size = get_pending_size(rdr);
 	int8_t result = 0;
 
@@ -495,7 +489,7 @@ static int8_t reader_has_capacity(struct s_reader *rdr, uint16_t srvid, struct s
 	}
 
 	// Check if service already registered in active array
-	for(i = 0; i < active_size; i++)
+	for(i = 0; i < rdr->maxparallel; i++)
 	{
 		if(rdr->parallel_slots[i].srvid == srvid)
 		{
@@ -516,7 +510,7 @@ static int8_t reader_has_capacity(struct s_reader *rdr, uint16_t srvid, struct s
 
 	// Count active slots (with expiry check)
 	int32_t active_count = 0;
-	for(i = 0; i < active_size; i++)
+	for(i = 0; i < rdr->maxparallel; i++)
 	{
 		if(rdr->parallel_slots[i].srvid != 0)
 		{
@@ -528,7 +522,7 @@ static int8_t reader_has_capacity(struct s_reader *rdr, uint16_t srvid, struct s
 	}
 
 	// Space in active array?
-	if(active_count < active_size)
+	if(active_count < rdr->maxparallel)
 	{
 		result = 1;
 		goto done;
@@ -573,16 +567,10 @@ done:
  */
 static int8_t reader_register_service(struct s_reader *rdr, uint16_t srvid, struct s_client *client)
 {
-	if(!rdr || rdr->maxparallel <= 0 || !rdr->parallel_lock.name || !rdr->parallel_slots || rdr->parallel_slots_size <= 0)
-		return 1;  // unlimited or not yet allocated
+	if(!rdr || rdr->maxparallel <= 0)
+		return 1;  // unlimited, always OK
 
 	cs_writelock(__func__, &rdr->parallel_lock);
-
-	if(!rdr->parallel_slots || rdr->parallel_slots_size <= 0)
-	{
-		cs_writeunlock(__func__, &rdr->parallel_lock);
-		return 1;
-	}
 
 	// If client is registering a DIFFERENT service, unblock them
 	// (they zapped away from the blocked service)
@@ -595,7 +583,6 @@ static int8_t reader_register_service(struct s_reader *rdr, uint16_t srvid, stru
 	int32_t active_count = reader_cleanup_slots_nolock(rdr, &now);
 
 	int32_t i;
-	int32_t active_size = rdr->parallel_slots_size;
 	int32_t pending_size = get_pending_size(rdr);
 
 	// Search for existing slot in both arrays
@@ -605,7 +592,7 @@ static int8_t reader_register_service(struct s_reader *rdr, uint16_t srvid, stru
 	int32_t free_pending = -1;
 
 	// Search active array
-	for(i = 0; i < active_size; i++)
+	for(i = 0; i < rdr->maxparallel; i++)
 	{
 		if(rdr->parallel_slots[i].srvid == srvid)
 			existing_active = i;
@@ -644,7 +631,7 @@ static int8_t reader_register_service(struct s_reader *rdr, uint16_t srvid, stru
 		is_pending = 1;
 		array_name = "pending";
 	}
-	else if(active_count < active_size && free_active >= 0)
+	else if(active_count < rdr->maxparallel && free_active >= 0)
 	{
 		// New service, space in active array
 		slot = &rdr->parallel_slots[free_active];
@@ -671,7 +658,7 @@ static int8_t reader_register_service(struct s_reader *rdr, uint16_t srvid, stru
 		// No slot available in either array
 		cs_writeunlock(__func__, &rdr->parallel_lock);
 		cs_log("reader %s: no slot available for service %04X (all %d+%d slots used)",
-			rdr->label, srvid, active_size, pending_size);
+			rdr->label, srvid, rdr->maxparallel, pending_size);
 		return 0;
 	}
 
@@ -699,7 +686,7 @@ static int8_t reader_register_service(struct s_reader *rdr, uint16_t srvid, stru
 
 	// Recount for logging (drop may have changed counts)
 	int32_t final_active = 0, final_pending = 0;
-	for(i = 0; i < active_size; i++)
+	for(i = 0; i < rdr->maxparallel; i++)
 	{
 		if(rdr->parallel_slots[i].srvid != 0)
 			final_active++;
@@ -715,29 +702,29 @@ static int8_t reader_register_service(struct s_reader *rdr, uint16_t srvid, stru
 		if(final_pending > 0)
 		{
 			cs_log_dbg(D_READER, "reader %s: registered service %04X in %s slot %d (%d/%d active, +%d pending)",
-				rdr->label, srvid, array_name, slot_idx, final_active, active_size, final_pending);
+				rdr->label, srvid, array_name, slot_idx, final_active, rdr->maxparallel, final_pending);
 		}
 		else
 		{
 			cs_log_dbg(D_READER, "reader %s: registered service %04X in %s slot %d (%d/%d active)",
-				rdr->label, srvid, array_name, slot_idx, final_active, active_size);
+				rdr->label, srvid, array_name, slot_idx, final_active, rdr->maxparallel);
 		}
 
 		// Log "now full" only once per state change, and only for active services
-		if(!is_pending && final_active >= active_size && !rdr->parallel_full)
+		if(!is_pending && final_active >= rdr->maxparallel && !rdr->parallel_full)
 		{
 			rdr->parallel_full = 1;
 			cs_log("reader %s: now full (%d/%d active)",
-				rdr->label, final_active, active_size);
+				rdr->label, final_active, rdr->maxparallel);
 		}
 	}
 
 	// Reset full flag when capacity becomes available
-	if(final_active < active_size && rdr->parallel_full)
+	if(final_active < rdr->maxparallel && rdr->parallel_full)
 	{
 		rdr->parallel_full = 0;
 		cs_log_dbg(D_READER, "reader %s: capacity available (%d/%d active)",
-			rdr->label, final_active, active_size);
+			rdr->label, final_active, rdr->maxparallel);
 	}
 
 	cs_writeunlock(__func__, &rdr->parallel_lock);
