@@ -68,6 +68,30 @@ static uint8_t useLocal = 1;
 static int8_t httpthread_running = 0;
 static pthread_t httpthread;
 static int32_t sock;
+#define WEBIF_MAX_WORKERS 64
+static pthread_mutex_t webif_worker_lock = PTHREAD_MUTEX_INITIALIZER;
+static int32_t webif_active_workers = 0;
+
+static int8_t webif_worker_acquire(void)
+{
+	int8_t acquired = 0;
+	SAFE_MUTEX_LOCK(&webif_worker_lock);
+	if(webif_active_workers < WEBIF_MAX_WORKERS)
+	{
+		webif_active_workers++;
+		acquired = 1;
+	}
+	SAFE_MUTEX_UNLOCK(&webif_worker_lock);
+	return acquired;
+}
+
+static void webif_worker_release(void)
+{
+	SAFE_MUTEX_LOCK(&webif_worker_lock);
+	if(webif_active_workers > 0)
+		{ webif_active_workers--; }
+	SAFE_MUTEX_UNLOCK(&webif_worker_lock);
+}
 enum refreshtypes { REFR_ACCOUNTS, REFR_READERS, REFR_CLIENTS, REFR_SERVER, REFR_ANTICASC, REFR_SERVICES };
 
 static void setWebifTCPTimeouts(int32_t fd)
@@ -9464,30 +9488,86 @@ static int8_t check_valid_origin(IN_ADDR_T addr)
 	return 0;
 }
 
-static int8_t check_request(char *result, int32_t readen)
+/*
+ * Validate HTTP request framing and determine whether a complete request has
+ * been buffered. Returns 1 when complete (setting *frame_len to the exact
+ * byte length of the framed request), 0 when more data is needed, or -1 on
+ * malformed/unsupported framing.
+ */
+static int8_t check_request(const char *result, int32_t readen, int32_t max_request_size, int32_t *frame_len)
 {
-	if(readen < 50) { return 0; }
-	result[readen] = '\0';
-	int8_t method;
-	if(strncmp(result, "POST", 4) == 0) { method = 1; }
-	else { method = 0; }
-	char *headerEnd = strstr(result, "\r\n\r\n");
-	if(headerEnd == NULL) { return 0; }
-	else if(method == 0) { return 1; }
-	else
+	if(readen <= 0) { return 0; }
+
+	const char *header_end = strstr(result, "\r\n\r\n");
+	if(header_end == NULL)
 	{
-		char *ptr = strstr(result, "Content-Length: ");
-		if(ptr != NULL)
-		{
-			ptr += 16;
-			if(ptr < result + readen)
-			{
-				uint32_t length = atoi(ptr);
-				if(cs_strlen(headerEnd + 4) >= length) { return 1; }
-			}
-		}
+		if(memchr(result, '\0', readen) != NULL) { return -1; }
+		return 0;
 	}
-	return 0;
+
+	const char *first_crlf = strstr(result, "\r\n");
+	if(first_crlf == NULL || first_crlf == result) { return -1; }
+
+	size_t reqline_len = (size_t)(first_crlf - result);
+	if(memchr(result, '\r', reqline_len) != NULL || memchr(result, '\n', reqline_len) != NULL)
+		{ return -1; }
+
+	const char *sp1 = memchr(result, ' ', reqline_len);
+	if(!sp1 || sp1 == result) { return -1; }
+	const char *sp2 = memchr(sp1 + 1, ' ', (size_t)(first_crlf - (sp1 + 1)));
+	if(!sp2 || sp2 == sp1 + 1 || sp2 + 1 >= first_crlf) { return -1; }
+
+	int8_t is_post = ((size_t)(sp1 - result) == 4 && memcmp(result, "POST", 4) == 0);
+	int8_t has_cl = 0;
+	int32_t content_length = 0;
+
+	const char *line = first_crlf + 2;
+	while(line < header_end)
+	{
+		const char *line_end = strstr(line, "\r\n");
+		if(!line_end || line_end > header_end) { return -1; }
+
+		size_t line_len = (size_t)(line_end - line);
+		if(memchr(line, '\r', line_len) != NULL || memchr(line, '\n', line_len) != NULL)
+			{ return -1; }
+
+		if(line_len >= 18 && strncasecmp(line, "Transfer-Encoding:", 18) == 0)
+			{ return -1; }
+
+		if(line_len >= 15 && strncasecmp(line, "Content-Length:", 15) == 0)
+		{
+			const char *p = line + 15;
+			const char *end = line_end;
+			while(p < end && (*p == ' ' || *p == '\t')) { p++; }
+			while(end > p && (end[-1] == ' ' || end[-1] == '\t')) { end--; }
+			if(p == end) { return -1; }
+
+			int32_t parsed = 0;
+			for(; p < end; p++)
+			{
+				if(*p < '0' || *p > '9') { return -1; }
+				int32_t digit = *p - '0';
+				if(digit > max_request_size || parsed > (max_request_size - digit) / 10) { return -1; }
+				parsed = parsed * 10 + digit;
+			}
+			if(has_cl && parsed != content_length) { return -1; }
+			has_cl = 1;
+			content_length = parsed;
+		}
+		line = line_end + 2;
+	}
+	int32_t header_len = (int32_t)((header_end + 4) - result);
+	if(is_post)
+	{
+		if(!has_cl || content_length > max_request_size - header_len) { return -1; }
+		if(readen - header_len < content_length) { return 0; }
+		*frame_len = header_len + content_length;
+		return 1;
+	}
+
+	if(has_cl && content_length > 0) { return -1; }
+	*frame_len = header_len;
+	return 1;
 }
 
 /* Keep retries and partial reads within one monotonic deadline. */
@@ -9550,11 +9630,12 @@ static int32_t webif_ssl_accept(SSL *ssl, int32_t fd)
 
 static int32_t readRequest(FILE * f, IN_ADDR_T in, char **result, int8_t forcePlain)
 {
-	int32_t n, bufsize = 0, ret = -1;
+	int32_t n, bufsize = 0, frame_len = 0, ret = -1;
 	int32_t fd;
 	int8_t allocation_failed = 0;
 	struct timespec deadline;
-	const int32_t max_request_size = cfg.http_max_request_size > 0 ? cfg.http_max_request_size : 102400;
+	int32_t max_request_size = cfg.http_max_request_size > 0 ? cfg.http_max_request_size : 102400;
+	if(max_request_size > INT32_MAX - 1) { max_request_size = INT32_MAX - 1; }
 	char buf2[1024];
 #ifdef WITH_SSL
 	int8_t is_ssl = 0;
@@ -9615,7 +9696,12 @@ static int32_t readRequest(FILE * f, IN_ADDR_T in, char **result, int8_t forcePl
 			goto out;
 		}
 		if(webif_remaining_ms(&deadline) <= 0) { goto out; }
-		if(!cs_realloc(result, bufsize + n + 1))
+		if(n > max_request_size - bufsize)
+		{
+			cs_log("error: too much data received from %s (> %d)", cs_inet_ntoa(in), max_request_size);
+			goto out;
+		}
+		if(!cs_realloc(result, (size_t)bufsize + (size_t)n + 1))
 		{
 			allocation_failed = 1;
 			goto out;
@@ -9623,29 +9709,38 @@ static int32_t readRequest(FILE * f, IN_ADDR_T in, char **result, int8_t forcePl
 
 		memcpy(*result + bufsize, buf2, n);
 		bufsize += n;
+		(*result)[bufsize] = '\0';
 
 #if defined(WITH_EMU) || defined(READER_JET) || defined(READER_STREAMGUARD) || defined(READER_TONGFANG)
 		if(bufsize > 204800) // max request size 200kb
 #else
-		if(bufsize > max_request_size)
+		if(forcePlain)
 #endif
 		{
-			cs_log("error: too much data received from %s (%d > %d)", cs_inet_ntoa(in), bufsize, max_request_size);
+			char *hend = strstr(*result, "\r\n\r\n");
+			if(hend != NULL)
+			{
+				ret = (int32_t)((hend + 4) - *result);
+				(*result)[ret] = '\0';
+				break;
+			}
+			if(memchr(*result, '\0', bufsize) != NULL) { goto out; }
+			continue;
+		}
+
+		int8_t req_state = check_request(*result, bufsize, max_request_size, &frame_len);
+		if(req_state < 0)
+		{
+			cs_log_dbg(D_TRACE, "WebIf: malformed HTTP request from %s", cs_inet_ntoa(in));
 			goto out;
 		}
-
-#ifdef WITH_SSL
-		if(ssl_active && !forcePlain)
+		if(req_state > 0)
 		{
-			int32_t len = 0;
-			len = SSL_pending((SSL *)f);
-
-			if(len > 0)
-				{ continue; }
+			(*result)[frame_len] = '\0';
+			ret = frame_len;
+			break;
 		}
-#endif
-	} while (!check_request(*result, bufsize));
-	ret = bufsize;
+	} while(1);
 out:
 	/* Response writes retain the existing blocking socket timeout profile. */
 	if(fcntl(fd, F_SETFL, flags) < 0) { ret = -1; }
@@ -9869,7 +9964,7 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 		for(str1 = strtok_r(tmp, "\n", &saveptr1); str1; str1 = strtok_r(NULL, "\n", &saveptr1))
 		{
 			len = cs_strlen(str1);
-			if(str1[len - 1] == '\r')
+			if(len > 0 && str1[len - 1] == '\r')
 			{
 				str1[len - 1] = '\0';
 				--len;
@@ -10259,9 +10354,9 @@ static void *serve_process(void *conn)
 							if(ptr) { ptr[0] = '\0'; }
 						}
 					}
-					if(host)
+					if(host && *host && cs_strlen(host) <= 255 && !strchr(host, '\n'))
 					{
-						char extra[cs_strlen(host) + 20];
+						char extra[280];
 						snprintf(extra, sizeof(extra), "Location: https://%s", host);
 						send_error(f, 301, "Moved Permanently", extra, "This web server is running in SSL mode.", 1);
 					}
@@ -10303,6 +10398,7 @@ static void *serve_process(void *conn)
 		}
 	}
 
+	webif_worker_release();
 	return NULL;
 }
 
@@ -10470,10 +10566,18 @@ static void *http_server(void *UNUSED(d))
 		}
 		else
 		{
+			if(!webif_worker_acquire())
+			{
+				cs_log_dbg(D_TRACE, "WebIf: Max concurrent workers (%d) reached, closing connection.", WEBIF_MAX_WORKERS);
+				close(s);
+				cs_sleepms(5);
+				continue;
+			}
 			getpeername(s, (struct sockaddr *) &remote, &len);
 			if(!cs_malloc(&conn, sizeof(struct s_connection)))
 			{
 				close(s);
+				webif_worker_release();
 				continue;
 			}
 			setTCPTimeouts(s);
@@ -10506,8 +10610,10 @@ static void *http_server(void *UNUSED(d))
 				conn->ssl = SSL_new(ctx);
 				if(conn->ssl == NULL)
 				{
-					close(s);
 					cs_log("WebIf: Error calling SSL_new().");
+					close(s);
+					NULLFREE(conn);
+					webif_worker_release();
 					continue;
 				}
 			}
@@ -10516,7 +10622,12 @@ static void *http_server(void *UNUSED(d))
 			int32_t ret = start_thread("webif workthread", serve_process, (void *)conn, NULL, 1, 1);
 			if(ret)
 			{
+#ifdef WITH_SSL
+				if(conn->ssl) { SSL_free(conn->ssl); }
+#endif
+				close(s);
 				NULLFREE(conn);
+				webif_worker_release();
 			}
 		}
 	}
