@@ -1091,6 +1091,7 @@ input.pintervall {
 
 /* **************** 18. ECM BAR HISTORY */
 #chart {
+	display:none;
 	position:absolute;
 	width: 150px;
 	height: 90px;
