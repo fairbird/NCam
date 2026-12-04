@@ -1981,16 +1981,18 @@ struct s_reader
 	int8_t          cooldownstate;
 	struct timeb    cooldowntime;
 	struct ecmrl    rlecmh[MAXECMRATELIMIT];
-	int32_t	    maxparallel;					// max parallel active services, 0 = unlimited (default)
-	float		    parallelfactor;				// zapping tolerance multiplier (default: 2.0)
-	int32_t	    paralleltimeout;				// timeout buffer in ms after expected ECM (default: 1000)
-	struct s_parallel_slot	*parallel_slots;			// regular service tracking (size: maxparallel)
-	struct s_parallel_slot	*parallel_slots_prov;		// pending service tracking (size: maxparallel * parallelfactor, rounded)
-	LLIST		    *blocked_services;				// list of s_blocked_client for dropped services
-	CS_MUTEX_LOCK   parallel_lock;				// lock for parallel_slots access
-	int8_t	    parallel_full;				// flag: 1 if reader is at capacity limit
+	int32_t	        maxparallel;					// max parallel active services, 0 = unlimited (default)
+	float		parallelfactor;				        // zapping tolerance multiplier (default: 2.0)
+	int32_t	        paralleltimeout;				// timeout buffer in ms after expected ECM (default: 1000)
+	struct s_parallel_slot	*parallel_slots;			// regular service tracking (size: parallel_slots_size)
+	struct s_parallel_slot	*parallel_slots_prov;		        // pending service tracking (size: parallel_slots_prov_size)
+	int32_t		parallel_slots_size;				// allocated entries in parallel_slots
+	int32_t		parallel_slots_prov_size;			// allocated entries in parallel_slots_prov
+	LLIST		*blocked_services;				// list of s_blocked_client for dropped services
+	CS_MUTEX_LOCK   parallel_lock;				        // lock for parallel_slots access
+	int8_t	        parallel_full;				        // flag: 1 if reader is at capacity limit
 #ifdef READER_VIDEOGUARD
-	int8_t	    ndsversion;					// 0 auto (default), 1 NDS1, 12 NDS1+, 2 NDS2
+	int8_t	        ndsversion;					// 0 auto (default), 1 NDS1, 12 NDS1+, 2 NDS2
 	int8_t          fix_07;
 	int8_t          fix_9993;
 	int8_t          readtiers; // method to get videoguard tiers

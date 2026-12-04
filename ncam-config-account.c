@@ -568,11 +568,11 @@ void account_set_defaults(struct s_auth *account)
 	config_list_set_defaults(account_opts, account);
 }
 
-struct s_auth *init_userdb(void)
+static int32_t load_userdb(struct s_auth **out_accounts)
 {
 	FILE *fp = open_config_file(cs_user);
 	if(!fp)
-		{ return NULL; }
+		{ return -1; }
 
 	struct s_auth *authptr = NULL;
 	int32_t tag = 0, nr = 0, expired = 0, disabled = 0;
@@ -580,7 +580,10 @@ struct s_auth *init_userdb(void)
 	struct s_auth *account = NULL;
 	struct s_auth *probe = NULL;
 	if(!cs_malloc(&token, MAXLINESIZE))
-		{ return NULL; }
+	{
+		fclose(fp);
+		return -1;
+	}
 
 	while(fgets(token, MAXLINESIZE, fp))
 	{
@@ -594,7 +597,12 @@ struct s_auth *init_userdb(void)
 			token[l - 1] = 0;
 			tag = streq("account", strtolower(token + 1));
 			if(!cs_malloc(&ptr, sizeof(struct s_auth)))
-				{ break; }
+			{
+				NULLFREE(token);
+				fclose(fp);
+				init_free_userdb(authptr);
+				return -1;
+			}
 			if(account)
 				{ account->next = ptr; }
 			else
@@ -640,6 +648,15 @@ struct s_auth *init_userdb(void)
 			{ ++disabled; }
 	}
 	cs_log("userdb reloaded: %d accounts loaded, %d expired, %d disabled", nr, expired, disabled);
+	*out_accounts = authptr;
+	return 0;
+}
+
+struct s_auth *init_userdb(void)
+{
+	struct s_auth *authptr = NULL;
+	if(load_userdb(&authptr) != 0)
+		{ return NULL; }
 	return authptr;
 }
 
@@ -699,7 +716,12 @@ int32_t write_userdb(void)
 void cs_accounts_chk(void)
 {
 	struct s_auth *account1, *account2;
-	struct s_auth *new_accounts = init_userdb();
+	struct s_auth *new_accounts = NULL;
+	if(load_userdb(&new_accounts) != 0)
+	{
+		cs_log("userdb reload failed: keeping existing accounts");
+		return;
+	}
 	cs_writelock(__func__, &config_lock);
 	struct s_auth *old_accounts = cfg.account;
 	for(account1 = cfg.account; account1; account1 = account1->next)

@@ -1493,9 +1493,14 @@ static void parallelfactor_fn(const char *token, char *value, void *setting, FIL
 			{
 				*sep = '\0';  // Split at separator
 				int32_t integer_part = atoi(tmp);
-				int32_t decimal_part = atoi(sep + 1);
-				// Calculate decimal value (assuming 1 decimal place)
-				rdr->parallelfactor = (float)integer_part + (float)decimal_part / 10.0f;
+				float frac = 0.0f, div = 10.0f;
+				char *p;
+				for(p = sep + 1; *p >= '0' && *p <= '9'; p++)
+				{
+					frac += (float)(*p - '0') / div;
+					div *= 10.0f;
+				}
+				rdr->parallelfactor = (integer_part < 0 || tmp[0] == '-') ? -1.0f : (float)integer_part + frac;
 			}
 			else
 			{
@@ -1575,46 +1580,75 @@ void reader_fixups_fn(void *var)
 			{ rdr->keepalive = 0; } // with NO-cacheex, and UDP, keepalive is not required!
 	}
 
-	// Allocate/reallocate parallel_slots if maxparallel changed
+	// Allocate parallel_slots on first setup; size changes require OSCam restart
 	// Two separate arrays: active slots (maxparallel) and pending slots (round(maxparallel * parallelfactor))
 	if(rdr->maxparallel > 0)
 	{
 		// Set default parallelfactor if negative (not configured)
 		// parallelfactor = 0 is valid (disables pending slots)
 		if(rdr->parallelfactor < 0)
-			rdr->parallelfactor = 1.5;
+			{ rdr->parallelfactor = 1.5f; }
 
-		// Calculate pending slots size: round(maxparallel * parallelfactor) without math.h
-		// parallelfactor = 0 means no pending slots (zapping support disabled)
-		int32_t pending_size = (int32_t)(rdr->maxparallel * rdr->parallelfactor + 0.5);
-
-		// Only allocate if not yet allocated (first time setup)
-		// Size changes require NCam restart to take effect
 		if(!rdr->parallel_slots)
 		{
-			if(!cs_malloc(&rdr->parallel_slots, rdr->maxparallel * sizeof(struct s_parallel_slot)))
-				{ rdr->maxparallel = 0; }  // disable on allocation failure
-			else if(pending_size > 0 && !cs_malloc(&rdr->parallel_slots_prov, pending_size * sizeof(struct s_parallel_slot)))
+			int32_t active_size = rdr->maxparallel;
+			int32_t pending_size = 0;
+
+			if(rdr->parallelfactor > 0.0f)
 			{
-				NULLFREE(rdr->parallel_slots);  // free first array on second failure
+				double p = (double)active_size * rdr->parallelfactor + 0.5;
+				if(p > (double)INT32_MAX || (size_t)p > SIZE_MAX / sizeof(struct s_parallel_slot))
+					{ active_size = 0; }
+				else
+					{ pending_size = (p < 1.0) ? 1 : (int32_t)p; }
+			}
+
+			if(active_size <= 0 || (size_t)active_size > SIZE_MAX / sizeof(struct s_parallel_slot))
+			{
 				rdr->maxparallel = 0;
 			}
 			else
 			{
-				cs_lock_create(__func__, &rdr->parallel_lock, "parallel_lock", 5000);
-				rdr->blocked_services = ll_create("blocked_services");
+				struct s_parallel_slot *slots = NULL;
+				struct s_parallel_slot *prov = NULL;
+				if(!cs_malloc(&slots, (size_t)active_size * sizeof(struct s_parallel_slot)))
+				{
+					rdr->maxparallel = 0; // disable on allocation failure
+				}
+				else if(pending_size > 0 && !cs_malloc(&prov, (size_t)pending_size * sizeof(struct s_parallel_slot)))
+				{
+					NULLFREE(slots); // free first array on second failure
+					rdr->maxparallel = 0;
+				}
+				else
+				{
+					if(!rdr->parallel_lock.name)
+						{ cs_lock_create(__func__, &rdr->parallel_lock, "parallel_lock", 5000); }
+					cs_writelock(__func__, &rdr->parallel_lock);
+					if(!rdr->blocked_services)
+						{ rdr->blocked_services = ll_create("blocked_services"); }
+					rdr->parallel_slots = slots;
+					rdr->parallel_slots_prov = prov;
+					rdr->parallel_slots_size = active_size;
+					rdr->parallel_slots_prov_size = prov ? pending_size : 0;
+					rdr->parallel_full = 0;
+					cs_writeunlock(__func__, &rdr->parallel_lock);
 			}
-
-			rdr->parallel_full = 0;  // reset full flag
 		}
 	}
-	else if(rdr->parallel_slots || rdr->parallel_slots_prov)
+	else if(rdr->parallel_slots || rdr->parallel_slots_prov || rdr->blocked_services)
 	{
-		// maxparallel was disabled, free the slots
+		// maxparallel was disabled, free the slots safely under lock
+		if(rdr->parallel_lock.name)
+			{ cs_writelock(__func__, &rdr->parallel_lock); }
+		rdr->parallel_slots_size = 0;
+		rdr->parallel_slots_prov_size = 0;
 		NULLFREE(rdr->parallel_slots);
 		NULLFREE(rdr->parallel_slots_prov);
 		ll_destroy_data(&rdr->blocked_services);
 		rdr->parallel_full = 0;
+		if(rdr->parallel_lock.name)
+			{ cs_writeunlock(__func__, &rdr->parallel_lock); }
 	}
 }
 
@@ -1995,10 +2029,23 @@ void reader_set_defaults(struct s_reader *rdr)
 	config_list_set_defaults(reader_opts, rdr);
 }
 
-int32_t init_readerdb(void)
+static int32_t free_reader_list(LLIST **list)
 {
-	configured_readers = ll_create("configured_readers");
+	int32_t count = 0;
+	if(!list || !*list)
+		{ return 0; }
+	struct s_reader *rdr;
+	LL_ITER itr = ll_iter_create(*list);
+	while((rdr = ll_iter_next(&itr)))
+	{
+		free_reader(rdr);
+		count++;
+	}
+	ll_destroy(list);
+	return count;
 
+static int32_t load_readerdb(LLIST **out_readers)
+{
 	FILE *fp = open_config_file(cs_srvr);
 	if(!fp)
 		{ return 1; }
@@ -2007,7 +2054,18 @@ int32_t init_readerdb(void)
 	char *value, *token;
 
 	if(!cs_malloc(&token, MAXLINESIZE))
-		{ return 1; }
+	{
+		fclose(fp);
+		return 1;
+	}
+
+	LLIST *readers = ll_create("configured_readers");
+	if(!readers)
+	{
+		NULLFREE(token);
+		fclose(fp);
+		return 1;
+	}
 
 	if(!configured_readers)
 		{ configured_readers = ll_create("configured_readers"); }
@@ -2015,11 +2073,13 @@ int32_t init_readerdb(void)
 	struct s_reader *rdr;
 	if(!cs_malloc(&rdr, sizeof(struct s_reader)))
 	{
+		ll_destroy(&readers);
 		NULLFREE(token);
+		fclose(fp);
 		return 1;
 	}
 
-	ll_append(configured_readers, rdr);
+	ll_append(readers, rdr);
 	while(fgets(token, MAXLINESIZE, fp))
 	{
 		int32_t l;
@@ -2032,11 +2092,15 @@ int32_t init_readerdb(void)
 			if(rdr->label[0] && rdr->typ)
 			{
 				struct s_reader *newreader;
-				if(cs_malloc(&newreader, sizeof(struct s_reader)))
+				if(!cs_malloc(&newreader, sizeof(struct s_reader)))
 				{
-					ll_append(configured_readers, newreader);
-					rdr = newreader;
+					free_reader_list(&readers);
+					NULLFREE(token);
+					fclose(fp);
+					return 1;
 				}
+				ll_append(readers, newreader);
+				rdr = newreader;
 			}
 			reader_set_defaults(rdr);
 			continue;
@@ -2060,7 +2124,7 @@ int32_t init_readerdb(void)
 		read_cccamcfg("ncam.fs");
 	}
 #endif
-	LL_ITER itr = ll_iter_create(configured_readers);
+	LL_ITER itr = ll_iter_create(readers);
 	while((rdr = ll_iter_next(&itr)) && rdr->from_cccam_cfg)   //free duplicate reader
 	{
 		struct s_reader *rdr2;
@@ -2084,14 +2148,28 @@ int32_t init_readerdb(void)
 		module_reader_set(rdr);
 	}
 	fclose(fp);
-	return (0);
+	*out_readers = readers;
+	return 0;
+}
+
+int32_t init_readerdb(void)
+{
+	LLIST *readers = NULL;
+	if(load_readerdb(&readers) != 0)
+	{
+		configured_readers = ll_create("configured_readers");
+		return 1;
+	}
+	configured_readers = readers;
+	return 0;
 }
 
 void free_reader(struct s_reader *rdr)
 {
 	NULLFREE(rdr->emmfile);
-	if(rdr->parallel_slots || rdr->parallel_slots_prov)
-		{ cs_lock_destroy(__func__, &rdr->parallel_lock); }
+	cs_lock_destroy(__func__, &rdr->parallel_lock);
+	rdr->parallel_slots_size = 0;
+	rdr->parallel_slots_prov_size = 0;
 	NULLFREE(rdr->parallel_slots);
 	NULLFREE(rdr->parallel_slots_prov);
 	ll_destroy_data(&rdr->blocked_services);
@@ -2145,16 +2223,8 @@ void free_reader(struct s_reader *rdr)
 
 int32_t free_readerdb(void)
 {
-	int count = 0;
-	struct s_reader *rdr;
-	LL_ITER itr = ll_iter_create(configured_readers);
-	while((rdr = ll_iter_next(&itr)))
-	{
-		free_reader(rdr);
-		count++;
-	}
+	int32_t count = free_reader_list(&configured_readers);
 	cs_log("readerdb %d readers freed", count);
-	ll_destroy(&configured_readers);
 	return count;
 }
 
@@ -2180,6 +2250,12 @@ int32_t write_server(void)
 
 void reload_readerdb(void)
 {
+	LLIST *new_readers = NULL;
+	if(load_readerdb(&new_readers) != 0)
+	{
+		cs_log("readerdb reload failed: keeping existing readers");
+		return;
+	}
 	struct s_reader *rdr;
 	LL_ITER itr = ll_iter_create(configured_readers);
 	while((rdr = ll_iter_next(&itr)))
@@ -2189,6 +2265,6 @@ void reload_readerdb(void)
 		restart_cardreader(rdr,1);
 	}
 	free_readerdb(); // release the old readerdb
-	init_readerdb(); // reload the new readerdb
+	configured_readers = new_readers;
 	init_cardreader(); // start the readers
 }
