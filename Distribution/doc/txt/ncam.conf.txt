@@ -416,7 +416,7 @@ DESCRIPTIONS
 	   'x': cache exchange
 
        httpscript = path
-	  path to an executable script which you wish to start from web interface, default:none
+	  path to directory containing executable scripts (.sh or .script) which you wish to start from web interface, default:none
 
        httpallowed = IP address|IP address range[,IP address|IP address range]...
 	  http web interface connections allowed, default:127.0.0.1,192.168.0.0-192.168.255.255,10.0.0.0-10.255.255.255,::1

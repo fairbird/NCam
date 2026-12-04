@@ -7342,6 +7342,130 @@ static char *send_ncam_shutdown(struct templatevars * vars, FILE * f, struct uri
 	}
 }
 
+#if !defined(__uClinux__)
+#define WEBIF_SCRIPT_MAX_ARGS 32
+#define WEBIF_SCRIPT_MAX_OUTPUT (64 * 1024)
+
+static int32_t webif_split_script_args(char *buf, char **argv, int32_t max_args)
+{
+	int32_t argc = 0;
+	char *p = buf;
+
+	while(*p)
+	{
+		while(*p && isspace((unsigned char)*p))
+			{ p++; }
+		if(!*p)
+			{ break; }
+		if(argc >= max_args)
+			{ return -1; }
+
+		char *dst = p;
+		argv[argc++] = dst;
+
+		while(*p && !isspace((unsigned char)*p))
+		{
+			if(*p == '\'' || *p == '"')
+			{
+				char quote = *p++;
+				while(*p && *p != quote)
+					{ *dst++ = *p++; }
+				if(*p != quote)
+					{ return -1; }
+				p++;
+			}
+			else
+			{
+				*dst++ = *p++;
+			}
+		}
+
+		if(*p)
+			{ p++; }
+		*dst = '\0';
+	}
+
+	argv[argc] = NULL;
+	return argc;
+}
+
+static int32_t webif_run_script(struct templatevars *vars, const char *script_path, char *const argv[])
+{
+	int pipefd[2];
+	if(pipe(pipefd) != 0)
+		{ return -1; }
+
+	pid_t pid = fork();
+	if(pid < 0)
+	{
+		close(pipefd[0]);
+		close(pipefd[1]);
+		return -1;
+	}
+
+	if(pid == 0)
+	{
+		close(pipefd[0]);
+		signal(SIGPIPE, SIG_DFL);
+		if(dup2(pipefd[1], STDOUT_FILENO) < 0)
+			{ _exit(127); }
+		if(pipefd[1] != STDOUT_FILENO)
+			{ close(pipefd[1]); }
+		execv(script_path, argv);
+		_exit(127);
+	}
+
+	close(pipefd[1]);
+
+	char buf[1024];
+	size_t total = 0;
+	bool truncated = false;
+	for(;;)
+	{
+		ssize_t n = read(pipefd[0], buf, sizeof(buf) - 1);
+		if(n < 0)
+		{
+			if(errno == EINTR)
+				{ continue; }
+			break;
+		}
+		if(n == 0)
+			{ break; }
+
+		size_t chunk = (size_t)n;
+		if(total + chunk > WEBIF_SCRIPT_MAX_OUTPUT)
+		{
+			chunk = WEBIF_SCRIPT_MAX_OUTPUT - total;
+			truncated = true;
+		}
+		if(chunk > 0)
+		{
+			buf[chunk] = '\0';
+			tpl_addVar(vars, TPLAPPEND, "SCRIPTRESULTOUT", xml_encode(vars, buf));
+			total += chunk;
+		}
+		if(truncated)
+		{
+			tpl_addVar(vars, TPLAPPEND, "SCRIPTRESULTOUT", "\n[Output truncated]\n");
+			break;
+		}
+	}
+	close(pipefd[0]);
+
+	int status = 0;
+	pid_t wpid;
+	do
+	{
+		wpid = waitpid(pid, &status, 0);
+	}
+	while(wpid < 0 && errno == EINTR);
+
+	if(wpid == pid && WIFEXITED(status))
+		{ return WEXITSTATUS(status); }
+	return -1;
+}
+#endif
+
 static char *send_ncam_script(struct templatevars * vars, struct uriparams * params)
 {
 	setActiveMenu(vars, MNU_SCRIPT);
@@ -7349,6 +7473,8 @@ static char *send_ncam_script(struct templatevars * vars, struct uriparams * par
 
 	if(!cfg.http_readonly && cfg.http_script)
 	{
+		char *scriptname = getParam(params, "scriptname");
+		bool script_found = false;
 		struct dirent **namelist;
 		int count, i;
 		count = scandir(cfg.http_script, &namelist, 0, alphasort );
@@ -7358,58 +7484,69 @@ static char *send_ncam_script(struct templatevars * vars, struct uriparams * par
 			{
 				if(is_ext(namelist[i]->d_name, ".script") || is_ext(namelist[i]->d_name, ".sh"))
 				{
-					tpl_printf(vars, TPLAPPEND, "SCRIPTOPTIONS", "<option value=\"script.html?scriptname=%s\">%s</option>\n",namelist[i]->d_name,namelist[i]->d_name);
+					if(scriptname[0] != '\0' && strcmp(namelist[i]->d_name, scriptname) == 0)
+						{ script_found = true; }
+					tpl_printf(vars, TPLAPPEND, "SCRIPTOPTIONS", "<option value=\"script.html?scriptname=%s\">%s</option>\n",
+						urlencode(vars, namelist[i]->d_name), xml_encode(vars, namelist[i]->d_name));
 				}
 				free( namelist[i] );
 			}
 			free(namelist);
 		}
 
-		char *scriptname = getParam(params, "scriptname");
-		char *scriptparam = getParam(params, "scriptparam");
-		char system_str[256];
-		struct stat s;
-		snprintf(system_str, sizeof(system_str), "%s/%s", cfg.http_script, scriptname);
-
-		if(!stat(system_str,&s))
+		if(scriptname[0] != '\0')
 		{
-			if(s.st_mode & S_IFREG)
+			char script_path[512];
+			struct stat s;
+			int32_t path_len = snprintf(script_path, sizeof(script_path), "%s/%s", cfg.http_script, scriptname);
+
+			if(!script_found)
 			{
-				if(s.st_mode & S_IXUSR)
-				{
-					int32_t rc = -1;
-					FILE *fp;
-					char buf[256];
-
-					if((scriptparam != NULL) && (sizeof(scriptparam) > 0))
-					{
-						cs_strncpy(system_str + cs_strlen(system_str), " ", 2);
-						cs_strncpy(system_str + cs_strlen(system_str), scriptparam, cs_strlen(scriptparam) + 1);
-					}
-
-					fp = popen(system_str,"r");
-
-					if (fp)
-					{
-						while (fgets(buf, sizeof(buf), fp) != NULL)
-						{
-							tpl_addVar(vars, TPLAPPEND, "SCRIPTRESULTOUT", buf);
-						}
-
-						rc = pclose(fp)/256;
-					}
-					tpl_printf(vars, TPLAPPEND, "CODE", "returncode: %d", rc);
-					tpl_printf(vars, TPLADD, "SCRIPTNAME", "scriptname: %s", scriptname);
-				}
-				else
-				{
-					tpl_printf(vars, TPLADD, "SCRIPTRESULTOUT", "[Error]: Script \"%s\" not executable!", scriptname);
-				}
+				tpl_printf(vars, TPLADD, "SCRIPTRESULTOUT", "[Error]: Script \"%s\" not found!", xml_encode(vars, scriptname));
 			}
-		}
-		else
-		{
-			tpl_printf(vars, TPLADD, "SCRIPTRESULTOUT", "[Error]: Script \"%s\" not found!", scriptname);
+			else if(path_len < 0 || (size_t)path_len >= sizeof(script_path))
+			{
+				tpl_addVar(vars, TPLADD, "SCRIPTRESULTOUT", "[Error]: Script path too long!");
+			}
+			else if(lstat(script_path, &s) != 0)
+			{
+				tpl_printf(vars, TPLADD, "SCRIPTRESULTOUT", "[Error]: Script \"%s\" not found!", xml_encode(vars, scriptname));
+			}
+			else if(!S_ISREG(s.st_mode) || access(script_path, X_OK) != 0)
+			{
+				tpl_printf(vars, TPLADD, "SCRIPTRESULTOUT", "[Error]: Script \"%s\" not executable!", xml_encode(vars, scriptname));
+
+			}
+			else
+			{
+#if !defined(__uClinux__)
+				char *scriptparam = getParam(params, "scriptparam");
+				char param_buf[512];
+				char *argv[WEBIF_SCRIPT_MAX_ARGS + 2];
+				argv[0] = script_path;
+				argv[1] = NULL;
+				if(scriptparam[0] != '\0')
+				{
+					if(cs_strlen(scriptparam) >= sizeof(param_buf))
+					{
+						tpl_addVar(vars, TPLADD, "SCRIPTRESULTOUT", "[Error]: Script parameters too long!");
+						return tpl_getTpl(vars, "SCRIPT");
+
+					}
+					cs_strncpy(param_buf, scriptparam, sizeof(param_buf));
+					if(webif_split_script_args(param_buf, &argv[1], WEBIF_SCRIPT_MAX_ARGS) < 0)
+					{
+						tpl_addVar(vars, TPLADD, "SCRIPTRESULTOUT", "[Error]: Invalid script parameters!");
+						return tpl_getTpl(vars, "SCRIPT");
+					}
+				}
+				int32_t rc = webif_run_script(vars, script_path, argv);
+				tpl_printf(vars, TPLAPPEND, "CODE", "returncode: %d", rc);
+				tpl_printf(vars, TPLADD, "SCRIPTNAME", "scriptname: %s", xml_encode(vars, scriptname));
+#else
+				tpl_addVar(vars, TPLADD, "SCRIPTRESULTOUT", "[Error]: Script execution not supported on this platform!");
+#endif
+			}
 		}
 
 	}
