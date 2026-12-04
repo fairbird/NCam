@@ -536,7 +536,7 @@ void send_file(FILE *f, char *filename, char *subdir, time_t modifiedheader, uin
 	}
 	else
 	{
-		send_headers(f, 200, "OK", NULL, mimetype, 1, size, result, 0);
+		send_headers(f, 200, "OK", NULL, mimetype, 0, size, result, 0);
 		webif_write(result, f);
 	}
 	if(allocated) { NULLFREE(allocated); }
