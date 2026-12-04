@@ -1563,12 +1563,14 @@ void reader_fixups_fn(void *var)
 	else if(rdr->lb_weight <= 0)
 		{ rdr->lb_weight = 100; }
 #endif
+
 #ifdef CS_CACHEEX_AIO
 	caidtab2ftab_add(&rdr->cacheex.localgenerated_only_in_caidtab, &rdr->cacheex.lg_only_in_tab);
 	caidtab_clear(&rdr->cacheex.localgenerated_only_in_caidtab);
 	caidtab2ftab_add(&rdr->cacheex.localgenerated_only_caidtab, &rdr->cacheex.lg_only_tab);
 	caidtab_clear(&rdr->cacheex.localgenerated_only_caidtab);
 #endif
+
 	if(is_cascading_reader(rdr) && (rdr->typ == R_CAMD35 || rdr->typ == R_CS378X))
 	{
 #ifdef CS_CACHEEX
@@ -1633,6 +1635,7 @@ void reader_fixups_fn(void *var)
 					rdr->parallel_slots_prov_size = prov ? pending_size : 0;
 					rdr->parallel_full = 0;
 					cs_writeunlock(__func__, &rdr->parallel_lock);
+				}
 			}
 		}
 	}
@@ -2043,6 +2046,7 @@ static int32_t free_reader_list(LLIST **list)
 	}
 	ll_destroy(list);
 	return count;
+}
 
 static int32_t load_readerdb(LLIST **out_readers)
 {

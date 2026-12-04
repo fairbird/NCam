@@ -4146,7 +4146,7 @@ int32_t cc_recv(struct s_client *cl, uint8_t *buf, int32_t l)
 	n = cc_msg_recv(cl, buf, l); // recv and decrypt msg
 	//cs_log_dump_dbg(D_CLIENT, buf, n, "cccam: received %d bytes from %s", n, remote_txt());
 
-	if(i <= 0)
+	if(n <= 0)
 	{
 		struct cc_data *cc = cl->cc;
 		if(cc && cc->nok_message)
@@ -4515,7 +4515,7 @@ int32_t cc_srv_connect(struct s_client *cl)
 	memset(buf, 0, CC_MAXMSGSIZE);
 	i = cc_msg_recv(cl, buf, CC_MAXMSGSIZE - 1);
 
-	if(i < 0)
+	if(i <= 0)
 	{
 		return -1;
 	}

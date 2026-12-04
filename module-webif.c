@@ -696,6 +696,7 @@ static bool webif_deny_readonly(struct templatevars *vars)
 	}
 	return false;
 }
+
 static void webif_save_config(char *section, struct templatevars *vars, struct uriparams *params)
 {
 	if(!streq(getParam(params, "action"), "execute"))
@@ -7373,7 +7374,6 @@ static char *send_ncam_savetpls(struct templatevars * vars, FILE * f, char *extr
 		send_error(f, 403, "Forbidden", extraheader, "WebIf is in readonly mode.", 0);
 		return "1";
 	}
-{
 	if(cfg.http_tpl)
 	{
 		tpl_printf(vars, TPLADD, "CNT", "%d", tpl_saveIncludedTpls(cfg.http_tpl));
@@ -10486,7 +10486,6 @@ static void *http_server(void *UNUSED(d))
 			}
 
 			ia->sin6_family = AF_INET6;
-			ia->sin6_addr = in6addr_any;
 			ia->sin6_port = htons(cfg.http_port);
 		}
 	}
