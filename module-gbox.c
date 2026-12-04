@@ -1243,29 +1243,40 @@ static int8_t gbox_incoming_ecm(struct s_client *cli, uint8_t *data, int32_t n)
 		return -1;
 	}
 
+	int32_t sct_len = ((data[19] & 0x0f) << 8) | data[20];
+	int32_t ecmlen = sct_len + 3;
+
 	// No ECMs with length < MIN_LENGTH expected
-	if ((((data[19] & 0x0f) << 8) | data[20]) < MIN_ECM_LENGTH)
+	if(sct_len < MIN_ECM_LENGTH || ecmlen > MAX_ECM_SIZE)
 	{
 		return -1;
 	}
 
+	int32_t dist = data[n - 15];
+
 	// GBOX_MAX_HOPS not violated
-	if (data[n - 15] + 1 > GBOX_MAXHOPS)
+	if(dist + 1 > GBOX_MAXHOPS)
 	{
-		cs_log("-> incoming ECM distance: %d > max ECM distance: %d", data[n - 15] + 1, GBOX_MAXHOPS);
+		cs_log("-> incoming ECM distance: %d > max ECM distance: %d", dist + 1, GBOX_MAXHOPS);
 		return -1;
 	}
 
 	// ECM must not take more hops than allowed by gbox_reshare
-	if (data[n - 15] + 1 > cli->reader->gbox_reshare)
+	if(dist + 1 > cli->reader->gbox_reshare)
 	{
-		cs_log("-> incoming ECM dist: %d more than allowed from specified gbox_reshare: %d", data[n - 15] + 1, cli->reader->gbox_reshare);
+		cs_log("-> incoming ECM dist: %d more than allowed from specified gbox_reshare: %d", dist + 1, cli->reader->gbox_reshare);
+		return -1;
+	}
+
+	// Validate ECM, 10-byte metadata, card entries (at least 1), routing bytes, distance, and 14-byte checkcodes
+	int32_t card_bytes = (data[16] ? data[16] : 1) * 3;
+	if(18 + ecmlen + 10 + card_bytes + dist + 15 > n)
+	{
 		return -1;
 	}
 
 	// Check for blocked peers
-	uint16_t requesting_peer = data[(((data[19] & 0x0f) << 8) | data[20]) + 21] << 8 |
-								data[(((data[19] & 0x0f) << 8) | data[20]) + 22];
+	uint16_t requesting_peer = b2i(2, data + 18 + ecmlen);
 
 	if (is_blocked_peer(requesting_peer))
 	{
@@ -1298,14 +1309,7 @@ static int8_t gbox_incoming_ecm(struct s_client *cli, uint8_t *data, int32_t n)
 	}
 
 	er->idx = peer->ecm_idx++;
-	er->ecmlen = SCT_LEN(ecm);
-
-	if(er->ecmlen < 3 || er->ecmlen > MAX_ECM_SIZE || er->ecmlen + 18 > n)
-	{
-		NULLFREE(ere);
-		NULLFREE(er);
-		return -1;
-	}
+	er->ecmlen = ecmlen;
 
 	er->pid = b2i(2, data + 10);
 	er->srvid = b2i(2, data + 12);
