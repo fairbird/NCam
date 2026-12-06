@@ -44,7 +44,7 @@ void deinitialize_hash_table(void *ht)
 	tommy_hashlin_done(ht);
 }
 
-void sort_list(void *ll, void *cmp)
+void sort_list(void *ll, tommy_compare_func *cmp)
 {
 	tommy_list_sort (ll, cmp);
 }

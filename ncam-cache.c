@@ -173,8 +173,10 @@ uint32_t cache_size(void)
 	return count_hash_table(&ht_cache);
 }
 
-static uint8_t count_sort(CW *a, CW *b)
+static int count_sort(const void *va, const void *vb)
 {
+	const CW *a = (const CW *)va;
+	const CW *b = (const CW *)vb;
 	if (a->count == b->count) return 0;
 	return (a->count > b->count) ? -1 : 1; // DESC order by count
 }

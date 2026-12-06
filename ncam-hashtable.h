@@ -13,7 +13,7 @@ void *search_remove_elem_hash_table(void *ht, void *key, int key_len, void *comp
 void *remove_elem_hash_table(void *ht, void *ht_node);
 int count_hash_table(void *ht);
 void deinitialize_hash_table(void *ht);
-void sort_list(void *ll, void *cmp);
+void sort_list(void *ll, tommy_compare_func *cmp);
 void *remove_elem_list(void *ll, void *ll_node);
 void *get_first_node_list(void *ll);
 void *get_first_elem_list(void *ll);
