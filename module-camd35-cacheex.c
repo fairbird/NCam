@@ -886,9 +886,12 @@ void camd35_cacheex_feature_trigger(struct s_client *cl, int32_t feature, uint8_
 
 void camd35_cacheex_feature_request_save(struct s_client *cl, uint8_t *buf)
 {
+	if(!check_client(cl))
+		{ return; }
+
 	int32_t field = b2i(2, (buf+20));
 
-	if(cl->typ == 'c' && (cl->account->cacheex.mode == 2 || cl->account->cacheex.mode == 1))
+	if(cl->typ == 'c' && cl->account && (cl->account->cacheex.mode == 2 || cl->account->cacheex.mode == 1))
 	{
 		cl->account->cacheex.feature_bitfield = field;
 		// flag 32 => aio-version
@@ -898,7 +901,7 @@ void camd35_cacheex_feature_request_save(struct s_client *cl, uint8_t *buf)
 		}
 	}
 
-	if(cl->typ == 'p' && cl->reader->cacheex.mode == 3)
+	if(cl->typ == 'p' && cl->reader && cl->reader->cacheex.mode == 3)
 	{
 		cl->reader->cacheex.feature_bitfield = field;
 		// flag 32 => aio-version
@@ -908,7 +911,7 @@ void camd35_cacheex_feature_request_save(struct s_client *cl, uint8_t *buf)
 		}
 	}
 
-	if(cl->typ == 'c' && cl->account->cacheex.mode == 3)
+	if(cl->typ == 'c' && cl->account && cl->account->cacheex.mode == 3)
 	{
 		struct s_auth *acc = cl->account;
 		if(acc)
@@ -957,7 +960,7 @@ void camd35_cacheex_feature_request_save(struct s_client *cl, uint8_t *buf)
 			cs_log_dbg(D_CACHEEX, "feature_bitfield save failed - cl, %s", username(cl));
 		}
 	}
-	else if(cl->typ == 'p' && (cl->reader->cacheex.mode == 2 || cl->reader->cacheex.mode == 1))
+	else if(cl->typ == 'p' && cl->reader && (cl->reader->cacheex.mode == 2 || cl->reader->cacheex.mode == 1))
 	{
 		struct s_reader *rdr = cl->reader;
 		if(rdr)

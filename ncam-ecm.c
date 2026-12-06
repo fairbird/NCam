@@ -3063,6 +3063,9 @@ void write_ecm_answer_fromcache(struct s_write_from_cache *wfc)
 #ifdef CS_CACHEEX_AIO
 static bool ecm_cache_check(ECM_REQUEST *er)
 {
+	if(!er->csp_hash)
+		{ return true; }
+
 	if(ecm_cache_init_done && cfg.ecm_cache_droptime > 0 && (cfg.ecm_cache_size > 0 || cfg.ecm_cache_memory > 0))
 	{
 		ECM_CACHE *ecm_cache = NULL;
@@ -3127,16 +3130,6 @@ static bool ecm_cache_check(ECM_REQUEST *er)
 
 void get_cw(struct s_client *client, ECM_REQUEST *er)
 {
-#ifdef CS_CACHEEX_AIO
-	cacheex_update_hash(er);
-	if(!ecm_cache_check(er))
-	{
-		er->rc = E_INVALID;
-		send_dcw(client, er);
-		free_ecm(er);
-		return;
-	}
-#endif
 	cs_log_dump_dbg(D_ATR, er->ecm, er->ecmlen, "get cw for ecm:");
 	cs_log_dbg(D_LB, "{client %s, caid %04X, prid %06X, srvid %04X} [get_cw] NEW REQUEST!", (check_client(er->client) ? er->client->account->usr : "-"), er->caid, er->prid, er->srvid);
 	increment_n_request(client);
@@ -3492,6 +3485,15 @@ void get_cw(struct s_client *client, ECM_REQUEST *er)
 	// store ECM in cache
 	memcpy(er->ecmd5, MD5(er->ecm + offset, er->ecmlen - offset, md5tmp), CS_ECMSTORESIZE);
 	cacheex_update_hash(er);
+#ifdef CS_CACHEEX_AIO
+	if(!ecm_cache_check(er))
+	{
+		er->rc = E_INVALID;
+		send_dcw(client, er);
+		free_ecm(er);
+		return;
+	}
+#endif
 	ac_chk(client, er, 0);
 
 
