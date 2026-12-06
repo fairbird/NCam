@@ -67,6 +67,7 @@ typedef struct cache_hit_t {
 	group_t		grp_last_max_hitcache_time;
 #ifdef CS_CACHEEX_AIO
 	int32_t			waittime_block;
+	struct timeb	waittime_block_since;
 #endif
 	node			ht_node;
 	node			ll_node;
@@ -120,13 +121,18 @@ static int32_t cacheex_check_hitcache(ECM_REQUEST *er, struct s_client *cl)
 		int64_t gone = comp_timeb(&now, &result->time);
 		group_t grp = cl ? cl->grp : 0;
 
+#ifdef CS_CACHEEX_AIO
+		bool is_blocked = (cfg.waittime_block_start && cfg.waittime_block_time > 0
+			&& result->waittime_block >= cfg.waittime_block_start);
+#endif
+
 		if(
 			gone <= (cfg.max_hitcache_time*1000)
 			&&
 			(!grp || !result->grp || (grp & result->grp))
 #ifdef CS_CACHEEX_AIO
 			&&
-			result->waittime_block <= cfg.waittime_block_start
+			!is_blocked
 #endif
 		)
 		{
@@ -188,6 +194,36 @@ static void cacheex_add_hitcache(struct s_client *cl, ECM_REQUEST *er)
 	SAFE_RWLOCK_UNLOCK(&hitcache_lock);
 }
 
+#ifdef CS_CACHEEX_AIO
+void cacheex_reset_hitcache_block(ECM_REQUEST *er)
+{
+	if(!cfg.waittime_block_start || cfg.waittime_block_time <= 0)
+		{ return; }
+
+	HIT_KEY search;
+	memset(&search, 0, sizeof(HIT_KEY));
+	search.caid = er->caid;
+	search.prid = er->prid;
+	search.srvid = er->srvid;
+
+	SAFE_RWLOCK_RDLOCK(&hitcache_lock);
+	CACHE_HIT *result = find_hash_table(&ht_hitcache, &search, sizeof(HIT_KEY), &cacheex_compare_hitkey);
+	bool needs_reset = (result && result->waittime_block > 0 && result->waittime_block < cfg.waittime_block_start);
+	SAFE_RWLOCK_UNLOCK(&hitcache_lock);
+
+	if(!needs_reset)
+		{ return; }
+
+	SAFE_RWLOCK_WRLOCK(&hitcache_lock);
+	result = find_hash_table(&ht_hitcache, &search, sizeof(HIT_KEY), &cacheex_compare_hitkey);
+	if(result && result->waittime_block > 0 && result->waittime_block < cfg.waittime_block_start)
+	{
+		result->waittime_block = 0;
+	}
+	SAFE_RWLOCK_UNLOCK(&hitcache_lock);
+}
+#endif
+
 static void cacheex_del_hitcache(struct s_client *cl, ECM_REQUEST *er)
 {
 	HIT_KEY search;
@@ -240,11 +276,16 @@ void cacheex_cleanup_hitcache(bool force)
 		gone = comp_timeb(&now, &cachehit->time);
 		gone_max_hitcache_time = comp_timeb(&now, &cachehit->max_hitcache_time);
 
-		if(force || gone>timeout
 #ifdef CS_CACHEEX_AIO
-			 || (cachehit->waittime_block > (cfg.waittime_block_time / 3 + 1))
+		bool is_blocked = (cfg.waittime_block_start && cfg.waittime_block_time > 0
+			&& cachehit->waittime_block >= cfg.waittime_block_start);
+		bool expired = is_blocked
+			? (comp_timeb(&now, &cachehit->waittime_block_since) >= (int64_t)cfg.waittime_block_time * 1000)
+			: (gone > timeout);
+		if(force || expired)
+#else
+		if(force || gone>timeout)
 #endif
-		)
 		{
 			remove_elem_list(&ll_hitcache, &cachehit->ll_node);
 			remove_elem_hash_table(&ht_hitcache, &cachehit->ht_node);
@@ -255,13 +296,6 @@ void cacheex_cleanup_hitcache(bool force)
 			cachehit->grp_last_max_hitcache_time = 0;
 			cs_ftime(&cachehit->max_hitcache_time);
 		}
-
-#ifdef CS_CACHEEX_AIO
-		if(cfg.waittime_block_start && (cachehit && cachehit->waittime_block >= cfg.waittime_block_start))
-		{
-			cachehit->waittime_block++;
-		}
-#endif
 		i = i_next;
 	}
 	SAFE_RWLOCK_UNLOCK(&hitcache_lock);
@@ -1387,28 +1421,30 @@ void cacheex_timeout(ECM_REQUEST *er)
 					(check_client(er->client) ? er->client->account->usr : "-"), er->caid, er->prid, er->srvid);
 
 #ifdef CS_CACHEEX_AIO
-		CACHE_HIT *result;
-		HIT_KEY search;
-
-		memset(&search, 0, sizeof(HIT_KEY));
-		search.caid = er->caid;
-		search.prid = er->prid;
-		search.srvid = er->srvid;
-
-		SAFE_RWLOCK_WRLOCK(&hitcache_lock);
-
-		result = find_hash_table(&ht_hitcache, &search, sizeof(HIT_KEY), &cacheex_compare_hitkey);
-		if(result)
+		if(cfg.waittime_block_start && cfg.waittime_block_time > 0)
 		{
-			if(cfg.waittime_block_start && (result->waittime_block <= cfg.waittime_block_start))
+			CACHE_HIT *result;
+			HIT_KEY search;
+
+			memset(&search, 0, sizeof(HIT_KEY));
+			search.caid = er->caid;
+			search.prid = er->prid;
+			search.srvid = er->srvid;
+
+			SAFE_RWLOCK_WRLOCK(&hitcache_lock);
+
+			result = find_hash_table(&ht_hitcache, &search, sizeof(HIT_KEY), &cacheex_compare_hitkey);
+			if(result && result->waittime_block < cfg.waittime_block_start)
 			{
 				result->waittime_block++;
-				cs_log_dbg(D_LB, "{client %s, caid %04X, prid %06X, srvid %04X} waittime_block count: %u ",
+				if(result->waittime_block >= cfg.waittime_block_start)
+					{ cs_ftime(&result->waittime_block_since); }
+				cs_log_dbg(D_LB, "{client %s, caid %04X, prid %06X, srvid %04X} waittime_block count: %d ",
 					(check_client(er->client) ? er->client->account->usr : "-"), er->caid, er->prid, er->srvid, result->waittime_block);
 			}
-		}
 
-		SAFE_RWLOCK_UNLOCK(&hitcache_lock);
+			SAFE_RWLOCK_UNLOCK(&hitcache_lock);
+		}
 #endif
 		// if check_cw mode=0, first try to get cw from cache without check counter!
 		CWCHECK check_cw = get_cwcheck(er);

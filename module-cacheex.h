@@ -50,6 +50,7 @@ void cacheex_update_hash(ECM_REQUEST *er);
 void cacheex_mode1_delay(ECM_REQUEST *er);
 void cacheex_timeout(ECM_REQUEST *er);
 #ifdef CS_CACHEEX_AIO
+void cacheex_reset_hitcache_block(ECM_REQUEST *er);
 char* cxaio_ftab_to_buf(FTAB *lg_only_ftab);
 FTAB caidtab2ftab(CAIDTAB *ctab);
 void caidtab2ftab_add(CAIDTAB *lgonly_ctab, FTAB *lgonly_tab);

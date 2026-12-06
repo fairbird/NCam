@@ -3010,6 +3010,10 @@ void write_ecm_answer_fromcache(struct s_write_from_cache *wfc)
 		if(ecm->cacheex_src) // from cacheex or csp
 			{
 				er->rc = E_CACHEEX;
+#ifdef CS_CACHEEX_AIO
+				if(!er->cacheex_wait_time_expired)
+					{ cacheex_reset_hitcache_block(er); }
+#endif
 			}
 		else
 #endif
