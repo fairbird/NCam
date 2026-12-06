@@ -10,9 +10,7 @@
 #include "ncam-config.h"
 #include "ncam-net.h"
 #include "ncam-string.h"
-#ifdef CS_CACHEEX_AIO
 #include "module-cacheex.h"
-#endif
 
 #define cs_conf "ncam.conf"
 

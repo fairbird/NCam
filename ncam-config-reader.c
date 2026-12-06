@@ -15,9 +15,7 @@
 #ifdef MODULE_GBOX
 #include "module-gbox.h"
 #endif
-#ifdef CS_CACHEEX_AIO
 #include "module-cacheex.h"
-#endif
 
 #define cs_srvr "ncam.server"
 

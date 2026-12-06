@@ -11,10 +11,7 @@
 #include "ncam-garbage.h"
 #include "ncam-lock.h"
 #include "ncam-string.h"
-
-#ifdef CS_CACHEEX_AIO
 #include "module-cacheex.h"
-#endif
 
 #define cs_user "ncam.user"
 
