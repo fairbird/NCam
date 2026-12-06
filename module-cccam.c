@@ -3377,7 +3377,7 @@ int32_t cc_parse_msg(struct s_client *cl, uint8_t *buf, int32_t l)
 		{
 			if((l - 4) >= 18)
 			{
-				cc_cacheex_push_in(cl, data);
+				cc_cacheex_push_in(cl, data, l - 4);
 			}
 			break;
 		}
@@ -3411,9 +3411,9 @@ int32_t cc_parse_msg(struct s_client *cl, uint8_t *buf, int32_t l)
 
 		case MSG_CACHE_FEATURE_TRIGGER:
 		{
-			if((l - 4) >= 2)
+			if((l - 4) >= 4)
 			{
-				cc_cacheex_feature_trigger_in(cl, data);
+				cc_cacheex_feature_trigger_in(cl, data, l - 4);
 			}
 			break;
 		}

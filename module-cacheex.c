@@ -1430,51 +1430,52 @@ void cacheex_timeout(ECM_REQUEST *er)
 #ifdef CS_CACHEEX_AIO
 char* cxaio_ftab_to_buf(FTAB *lg_only_ftab)
 {
-	int32_t i, k, l = 0;
+	int32_t i, k;
+	size_t total = 0, pos = 0;
 	char *ret;
-	char caid[5];
-	char provid[7];
-	char nprids[3];
+
+	if(!lg_only_ftab || lg_only_ftab->nfilts <= 0)
+		{ return NULL; }
 
 	// get size of return-val
 	for(i = 0; i < lg_only_ftab->nfilts; i++)
 	{
-		l += 4; // caid
-		l += 2; // nprid-counter
-		l += 6 * lg_only_ftab->filts[i].nprids; // prid/s
+		int32_t nprids = lg_only_ftab->filts[i].nprids;
+		if(nprids < 0)
+			{ nprids = 0; }
+		else if(nprids > CS_MAXPROV)
+			{ nprids = CS_MAXPROV; }
 
-		if(!lg_only_ftab->filts[i].nprids)
-		{
-			l += 6;
-		}
+		total += 4; // caid
+		total += 2; // nprid-counter
+		total += 6 * (size_t)(nprids ? nprids : 1); // prid/s
 	}
 
-	if(!cs_malloc(&ret, l * sizeof(char) + sizeof(char)))
-	{
-		return "";
-	}
+	if(!cs_malloc(&ret, total + 1))
+		{ return NULL; }
 
 	for(i = 0; i < lg_only_ftab->nfilts; i++)
 	{
-		snprintf(caid, 5, "%04X", lg_only_ftab->filts[i].caid);
+		int32_t nprids = lg_only_ftab->filts[i].nprids;
+		if(nprids < 0)
+			{ nprids = 0; }
+		else if(nprids > CS_MAXPROV)
+			{ nprids = CS_MAXPROV; }
+
+		pos += (size_t)snprintf(ret + pos, total + 1 - pos, "%04X", lg_only_ftab->filts[i].caid);
 		cs_strncpy(ret + cs_strlen(ret), caid, sizeof(caid));
 
-		if(!lg_only_ftab->filts[i].nprids)
+		if(!nprids)
 		{
-			cs_strncpy(ret + cs_strlen(ret), "01", 3);
-			snprintf(provid, 7, "000000");
-			cs_strncpy(ret + cs_strlen(ret), provid, sizeof(provid));
+			pos += (size_t)snprintf(ret + pos, total + 1 - pos, "01000000");
 		}
 		else
 		{
-			snprintf(nprids, 3, "%02X", lg_only_ftab->filts[i].nprids);
-			cs_strncpy(ret + cs_strlen(ret), nprids, sizeof(nprids));
-		}
-
-		for(k = 0; k < lg_only_ftab->filts[i].nprids; k++)
-		{
-			snprintf(provid, 7, "%06X", lg_only_ftab->filts[i].prids[k]);
-			cs_strncpy(ret + cs_strlen(ret), provid, sizeof(provid));
+			pos += (size_t)snprintf(ret + pos, total + 1 - pos, "%02X", (unsigned int)nprids);
+			for(k = 0; k < nprids; k++)
+			{
+				pos += (size_t)snprintf(ret + pos, total + 1 - pos, "%06X", lg_only_ftab->filts[i].prids[k]);
+			}
 		}
 	}
 	return ret;
