@@ -1073,6 +1073,7 @@ function updateCacheextotals(data) {
 	$("#total_cachexhit").text(data.ncam.totals.total_cachexhit);
 	$("#rel_cachexhit").text(data.ncam.totals.rel_cachexhit);
 	$("#total_cachesize").text(data.ncam.totals.total_cachesize);
+	$("#total_cachesize_lg").text(data.ncam.totals.total_cachesize_lg);
 }
 
 /*

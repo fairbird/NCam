@@ -7086,11 +7086,18 @@ static char *send_ncam_status(struct templatevars * vars, struct uriparams * par
 	tpl_addVar(vars, TPLADD, "DISPLAYECMINFO", cfg.http_showecminfo ? "visible" : "hidden");
 	tpl_addVar(vars, TPLADD, "DISPLAYECMINFO_READERS", cfg.http_showecminfo ? "visible" : "hidden");
 
-	if(cfg.http_showcacheexinfo == 1 && config_enabled(CS_CACHEEX)){
-		tpl_addVar(vars, TPLADD, "DISPLAYCACHEEXINFO", "visible");
-	}
-	else{
-		tpl_addVar(vars, TPLADD, "DISPLAYCACHEEXINFO", "hidden");
+	if(!apicall && cfg.http_showcacheexinfo == 1 && config_enabled(CS_CACHEEX))
+	{
+		if(config_enabled(CS_CACHEEX_AIO))
+		{
+			tpl_addVar(vars, TPLADD, "DISPLAYCACHEEXAIOINFO", "visible");
+			tpl_addVar(vars, TPLADD, "STATUSCACHEEXINFOBIT", tpl_getTpl(vars, "CACHEEXAIOINFOBIT"));
+		}
+		else
+		{
+			tpl_addVar(vars, TPLADD, "DISPLAYCACHEEXINFO", "visible");
+			tpl_addVar(vars, TPLADD, "STATUSCACHEEXINFOBIT", tpl_getTpl(vars, "CACHEEXINFOBIT"));
+		}
 	}
 
 #ifdef WITH_DEBUG
@@ -8859,6 +8866,7 @@ static char *send_ncam_cacheex(struct templatevars * vars, struct uriparams * pa
 						tpl_printf(vars, TPLADD, "PUSH", "%d", cacheex_stats_entry->cache_count);
 #ifdef CS_CACHEEX_AIO
 						tpl_printf(vars, TPLADD, "PUSHLG", "%d", cacheex_stats_entry->cache_count_lg);
+						tpl_addVar(vars, TPLADD, "GOTLG", "");
 #endif
 						tpl_addVar(vars, TPLADD, "GOT", "");
 					}
@@ -8867,6 +8875,7 @@ static char *send_ncam_cacheex(struct templatevars * vars, struct uriparams * pa
 						tpl_printf(vars, TPLADD, "GOT", "%d", cacheex_stats_entry->cache_count);
 #ifdef CS_CACHEEX_AIO
 						tpl_printf(vars, TPLADD, "GOTLG", "%d", cacheex_stats_entry->cache_count_lg);
+						tpl_addVar(vars, TPLADD, "PUSHLG", "");
 #endif
 						tpl_addVar(vars, TPLADD, "PUSH", "");
 					}
