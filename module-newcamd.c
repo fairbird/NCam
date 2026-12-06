@@ -978,8 +978,11 @@ static int8_t newcamd_auth_client(IN_ADDR_T ip, uint8_t *deskey)
 	cl->ncd_msgid = 0;
 
 	i = process_input(mbuf, sizeof(mbuf), cfg.cmaxidle);
-	if(i > 0)
+	if(i >= 5 && i <= (int32_t)sizeof(mbuf))
 	{
+		uint8_t *payload_end = mbuf + i;
+		uint8_t *usr_end, *pwd_end;
+
 		if(mbuf[2] != MSG_CLIENT_2_SERVER_LOGIN)
 		{
 			cs_log_dbg(D_CLIENT, "expected MSG_CLIENT_2_SERVER_LOGIN (%02X), received %02X",
@@ -987,8 +990,27 @@ static int8_t newcamd_auth_client(IN_ADDR_T ip, uint8_t *deskey)
 			return -1;
 		}
 
+		if(i < 7)
+		{
+			cs_log_dbg(D_CLIENT, "malformed client login request");
+			return -1;
+		}
+
 		usr = mbuf + 5;
-		pwd = usr + cs_strlen((char *)usr) + 1;
+		usr_end = memchr(usr, '\0', (size_t)(payload_end - usr));
+		if(!usr_end || usr_end + 1 >= payload_end)
+		{
+			cs_log_dbg(D_CLIENT, "malformed client login request");
+			return -1;
+		}
+
+		pwd = usr_end + 1;
+		pwd_end = memchr(pwd, '\0', (size_t)(payload_end - pwd));
+		if(!pwd_end)
+		{
+			cs_log_dbg(D_CLIENT, "malformed client login request");
+			return -1;
+		}
 	}
 	else
 	{
