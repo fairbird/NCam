@@ -818,6 +818,75 @@ char *xml_encode(struct templatevars *vars, const char *chartoencode)
 	return tpl_addTmp(vars, encoded);
 }
 
+/* JSON-Escapes a char array. The returned reference will be automatically cleaned through the templatevars-mechanism tpl_clear().
+   Do not call free() or realloc() on the returned reference! */
+char *json_encode(struct templatevars *vars, const char *chartoencode)
+{
+	if(!chartoencode) { return ""; }
+
+	size_t i, pos = 0, len = cs_strlen(chartoencode);
+	char *encoded;
+	char buffer[7];
+
+	if(!cs_malloc(&encoded, len * 6 + 1)) { return ""; }
+
+	for(i = 0; i < len; ++i)
+	{
+		uint8_t tmp = (uint8_t)chartoencode[i];
+
+		switch(tmp)
+		{
+		case '"':
+		case '\\':
+			encoded[pos++] = '\\';
+			encoded[pos++] = tmp;
+			break;
+
+		case '\b':
+			encoded[pos++] = '\\';
+			encoded[pos++] = 'b';
+			break;
+
+		case '\f':
+			encoded[pos++] = '\\';
+			encoded[pos++] = 'f';
+			break;
+
+		case '\n':
+			encoded[pos++] = '\\';
+			encoded[pos++] = 'n';
+			break;
+
+		case '\r':
+			encoded[pos++] = '\\';
+			encoded[pos++] = 'r';
+			break;
+
+		case '\t':
+			encoded[pos++] = '\\';
+			encoded[pos++] = 't';
+			break;
+
+		default:
+			if(tmp < 32)
+			{
+				snprintf(buffer, sizeof(buffer), "\\u%04X", tmp);
+				memcpy(encoded + pos, buffer, 6);
+				pos += 6;
+			}
+			else
+			{
+				encoded[pos++] = tmp;
+			}
+		}
+	}
+
+	if(!cs_realloc(&encoded, pos + 1)) { return ""; }
+
+	encoded[pos] = '\0';
+	return tpl_addTmp(vars, encoded);
+}
+
 /* Format a seconds integer to hh:mm:ss or dd hh:mm:ss depending hrs >24 */
 char *sec2timeformat(struct templatevars *vars, int32_t seconds)
 {

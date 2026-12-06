@@ -1468,7 +1468,6 @@ char* cxaio_ftab_to_buf(FTAB *lg_only_ftab)
 			{ nprids = CS_MAXPROV; }
 
 		pos += (size_t)snprintf(ret + pos, total + 1 - pos, "%04X", lg_only_ftab->filts[i].caid);
-		cs_strncpy(ret + cs_strlen(ret), caid, sizeof(caid));
 
 		if(!nprids)
 		{
