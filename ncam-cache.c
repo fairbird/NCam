@@ -145,7 +145,6 @@ void free_cache(void)
 		deinitialize_hash_table(&ht_cw_cache);
 		pthread_rwlock_destroy(&cw_cache_lock);
 	}
-	ecm_cache_cleanup(true);
 #endif
 	if(cache_init_done)
 	{
@@ -453,7 +452,7 @@ static void cacheex_cache_add(ECM_REQUEST *er, ECMHASH *result, CW *cw, bool add
 	if(!check_client(er->cacheex_src))
 		return;
 
-#ifdef CS_CACHEEX_AIO
+#if defined(CS_CACHEEX_AIO) && defined(WITH_DEBUG)
 	if (D_CACHEEX & cs_dblevel)
 	{
 		uint8_t remotenodeid[8];
@@ -486,7 +485,7 @@ static void cacheex_cache_add(ECM_REQUEST *er, ECMHASH *result, CW *cw, bool add
 		debug_ecm(D_CACHEEX|D_CSP, "got pushed ECM %s from %s", buf, er->from_csp ? "csp" : username(er->cacheex_src));
 #endif
 
-#ifdef CS_CACHEEX_AIO
+#if defined(CS_CACHEEX_AIO) && defined(WITH_DEBUG)
 	}
 #endif
 
@@ -841,8 +840,8 @@ void add_cache(ECM_REQUEST *er)
 	cw->count++;
 
 #ifdef CS_CACHEEX_AIO
-	// add count to er for checking @ cacheex_push
-	er->cw_count += cw->count;
+	// set count on er for checking @ cacheex_push
+	er->cw_count = cw->count;
 #endif
 	// sort cw_list by counter (DESC order)
 	if(cw->count>1)

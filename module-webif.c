@@ -2307,7 +2307,15 @@ static char *send_ncam_reader(struct templatevars *vars, struct uriparams *param
 			{
 				tpl_addVar(vars, TPLADD, "READERBIT", tpl_getTpl(vars, picon_exists(xml_encode(vars, rdr->label)) ? "READERNAMEBIT" : "READERNOICON"));
 #ifdef CS_CACHEEX_AIO
-				tpl_addVar(vars, TPLADD, "CLIENTPROTO", picon_exists(xml_encode(vars, display_proto)) ? tpl_getTpl(vars, "READERCTYPBIT") : tpl_getTpl(vars, "READERCTYPNOICON"));
+				if(picon_exists(xml_encode(vars, proto)))
+				{
+					tpl_addVar(vars, TPLADD, "CLIENTPROTO", proto);
+					tpl_addVar(vars, TPLADD, "CLIENTPROTO", tpl_getTpl(vars, "READERCTYPBIT"));
+				}
+				else
+				{
+					tpl_addVar(vars, TPLADD, "CLIENTPROTO", tpl_getTpl(vars, "READERCTYPNOICON"));
+				}
 #else
 				tpl_addVar(vars, TPLADD, "CLIENTPROTO", picon_exists(xml_encode(vars, reader_get_type_desc(rdr, 0))) ? tpl_getTpl(vars, "READERCTYPBIT") : tpl_getTpl(vars, "READERCTYPNOICON"));
 #endif
@@ -4384,6 +4392,20 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 	tpl_addVar(vars, TPLADDONCE, "CLIENTPROTOTITLE", "");
 	tpl_addVar(vars, TPLADDONCE, "PROTOICON", "");
 	if(!cl) { return; }
+	const char *picon_proto = proto;
+#ifdef CS_CACHEEX_AIO
+	char base_proto[32];
+	const char *aio_suffix = strstr(proto, " (cx-aio)");
+	if(aio_suffix)
+	{
+		size_t base_len = (size_t)(aio_suffix - proto);
+		if(base_len >= sizeof(base_proto))
+			{ base_len = sizeof(base_proto) - 1; }
+		memcpy(base_proto, proto, base_len);
+		base_proto[base_len] = '\0';
+		picon_proto = base_proto;
+	}
+#endif
 #ifdef MODULE_NEWCAMD
 	if(streq(proto, "newcamd") && cl->typ == 'c')
 	{
@@ -4391,7 +4413,7 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 		tpl_printf(vars, TPLADD, "CLIENTPROTOSORT", "%s (%s)", (char *)proto, newcamd_get_client_name(cl->ncd_client_id));
 		if(cfg.http_showpicons )
 		{
-			char picon_name[32];
+			char picon_name[64];
 			snprintf(picon_name, sizeof(picon_name) / sizeof(char) - 1, "%s_%s", (char *)proto, newcamd_get_client_name(cl->ncd_client_id));
 			if(picon_exists(picon_name))
 			{
@@ -4526,7 +4548,7 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 					{
 						if(!apicall)
 						{
-							tpl_addVar(vars, TPLADD, "CCA", (char *)proto);
+							tpl_addVar(vars, TPLADD, "CCA", (char *)picon_proto);
 							tpl_addVar(vars, TPLADD, "CCB", "r");
 							tpl_printf(vars, TPLADD, "CCC", "%d", nbx_ver);
 							tpl_addVar(vars, TPLADD, "CCD", "");
@@ -4545,12 +4567,12 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 				}
 				else
 				{
-					snprintf(picon_name, sizeof(picon_name) / sizeof(char) - 1, "%s_%s_%s", (char *)proto, cc->remote_version, cc->remote_build);
+					snprintf(picon_name, sizeof(picon_name), "%s_%s_%s", picon_proto, cc->remote_version, cc->remote_build);
 					if(picon_exists(picon_name))
 					{
 						if(!apicall)
 						{
-							tpl_addVar(vars, TPLADD, "CCA", (char *)proto);
+							tpl_addVar(vars, TPLADD, "CCA", (char *)picon_proto);
 							tpl_addVar(vars, TPLADD, "CCB", cc->remote_version);
 							tpl_addVar(vars, TPLADD, "CCC", cc->remote_build);
 #if defined(MODULE_CCCAM) && defined(CS_CACHEEX_AIO)
@@ -4594,7 +4616,7 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 						}
 						else
 						{
-							tpl_printf(vars, TPLADDONCE, "PROTOICON", "%s_%s_%s",(char *)proto, cc->remote_version, cc->remote_build);
+							tpl_printf(vars, TPLADDONCE, "PROTOICON", "%s_%s_%s",(char *)picon_proto, cc->remote_version, cc->remote_build);
 						}
 					}
 					else
@@ -4607,12 +4629,12 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 							{
 								tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "%s [cx-aio %s] missing icon: IC_%s_%s_%s.tpl",
 										(cc->extended_mode ? webif_encode_value(vars, cc->remote_ncam, apicall) : ""),
-										webif_encode_value(vars, cl->reader->cacheex.aio_version, apicall), proto, cc->remote_version, cc->remote_build);
+										webif_encode_value(vars, cl->reader->cacheex.aio_version, apicall), picon_proto, cc->remote_version, cc->remote_build);
 							}
 							else if(cl->reader->cacheex.feature_bitfield)
 							{
 								tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "%s [cx-aio < 9.2.3] missing icon: IC_%s_%s_%s.tpl",
-										(cc->extended_mode ? webif_encode_value(vars, cc->remote_ncam, apicall) : ""), proto, cc->remote_version, cc->remote_build);
+										(cc->extended_mode ? webif_encode_value(vars, cc->remote_ncam, apicall) : ""), picon_proto, cc->remote_version, cc->remote_build);
 							}
 						}
 						else if(cl->account && cl->account->cacheex.feature_bitfield)
@@ -4621,12 +4643,12 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 							{
 								tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "%s [cx-aio %s] missing icon: IC_%s_%s_%s.tpl",
 										(cc->extended_mode ? webif_encode_value(vars, cc->remote_ncam, apicall) : ""),
-										webif_encode_value(vars, cl->account->cacheex.aio_version, apicall), proto, cc->remote_version, cc->remote_build);
+										webif_encode_value(vars, cl->account->cacheex.aio_version, apicall), picon_proto, cc->remote_version, cc->remote_build);
 							}
 							else if(cl->account->cacheex.feature_bitfield)
 							{
 								tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "%s [cx-aio < 9.2.3] missing icon: IC_%s_%s_%s.tpl",
-										(cc->extended_mode ? webif_encode_value(vars, cc->remote_ncam, apicall) : ""), proto, cc->remote_version, cc->remote_build);
+										(cc->extended_mode ? webif_encode_value(vars, cc->remote_ncam, apicall) : ""), picon_proto, cc->remote_version, cc->remote_build);
 							}
 						}
 						else
@@ -4634,7 +4656,7 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 #endif
 #ifdef MODULE_CCCAM
 						tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "%s missing icon: IC_%s_%s_%s.tpl",
-								cc->extended_mode ? cc->remote_ncam : "", (char *)proto, cc->remote_version, cc->remote_build);
+								cc->extended_mode ? cc->remote_ncam : "", picon_proto, cc->remote_version, cc->remote_build);
 #if defined(MODULE_CCCAM) && defined(CS_CACHEEX_AIO)
 						}
 #endif
@@ -4688,13 +4710,13 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 		{
 			tpl_addVar(vars, TPLADDONCE, "CLIENTPROTO", (char *)proto);
 
-			char picon_name[32];
-			snprintf(picon_name, sizeof(picon_name) / sizeof(char) - 1, "%s", proto);
+			char picon_name[64];
+			snprintf(picon_name, sizeof(picon_name), "%s", picon_proto);
 			if(picon_exists(picon_name))
 			{
 				if (!apicall)
 				{
-					tpl_addVar(vars, TPLADD, "CAMD3A", (char *)proto);
+					tpl_addVar(vars, TPLADD, "CAMD3A", (char *)picon_proto);
 					if(aiover[0] == '\0')
 						tpl_addVar(vars, TPLADD, "AIOVER", "");
 					else
@@ -4704,7 +4726,7 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 				}
 				else
 				{
-					tpl_printf(vars, TPLADDONCE, "PROTOICON", "%s",(char *)proto);
+					tpl_printf(vars, TPLADDONCE, "PROTOICON", "%s",(char *)picon_proto);
 				}
 			}
 			else
@@ -4712,21 +4734,21 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 				if(cl->account && cl->cacheex_aio_checked)
 				{
 					if(cl->account->cacheex.feature_bitfield & 32)
-						tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "missing icon: IC_%s.tpl [cx-aio %s]", proto, webif_encode_value(vars, cl->account->cacheex.aio_version, apicall));
+						tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "missing icon: IC_%s.tpl [cx-aio %s]", picon_proto, webif_encode_value(vars, cl->account->cacheex.aio_version, apicall));
 					else if(cl->account->cacheex.feature_bitfield)
-						tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "missing icon: IC_%s.tpl [cx-aio < 9.2.3]", proto);
+						tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "missing icon: IC_%s.tpl [cx-aio < 9.2.3]", picon_proto);
 					else
-						tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "missing icon: IC_%s.tpl", proto);
+						tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "missing icon: IC_%s.tpl", picon_proto);
 				}
 
 				if(cl->reader && cl->cacheex_aio_checked)
 				{
 					if(cl->reader->cacheex.feature_bitfield & 32)
-						tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "missing icon: IC_%s.tpl [cx-aio %s]", proto, webif_encode_value(vars, cl->reader->cacheex.aio_version, apicall));
+						tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "missing icon: IC_%s.tpl [cx-aio %s]", picon_proto, webif_encode_value(vars, cl->reader->cacheex.aio_version, apicall));
 					else if(cl->reader->cacheex.feature_bitfield)
-						tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "missing icon: IC_%s.tpl [cx-aio < 9.2.3]", proto);
+						tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "missing icon: IC_%s.tpl [cx-aio < 9.2.3]", picon_proto);
 					else
-						tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "missing icon: IC_%s.tpl", proto);
+						tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "missing icon: IC_%s.tpl", picon_proto);
 				}
 			}
 		}
@@ -4749,23 +4771,23 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 	tpl_addVar(vars, TPLADDONCE, "CLIENTPROTOSORT", (char *)proto);
 	if(cfg.http_showpicons)
 	{
-		char picon_name[sizeof(new_proto)];
-		snprintf(picon_name, sizeof(picon_name), "%s", display_proto);
+		char picon_name[64];
+		snprintf(picon_name, sizeof(picon_name), "%s", picon_proto);
 		if(picon_exists(picon_name))
 		{
 			if (!apicall)
 			{
-				tpl_addVar(vars, TPLADD, "OTHER", (char *)proto);
+				tpl_addVar(vars, TPLADD, "OTHER", (char *)picon_proto);
 				tpl_addVar(vars, TPLADD, "CLIENTPROTO", tpl_getTpl(vars, "PROTOOTHERPIC"));
 			}
 			else
 			{
-				tpl_printf(vars, TPLADDONCE, "PROTOICON", "%s",(char *)proto);
+				tpl_printf(vars, TPLADDONCE, "PROTOICON", "%s",(char *)picon_proto);
 			}
 		}
 		else
 		{
-			tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "missing icon: IC_%s.tpl", proto);
+			tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "missing icon: IC_%s.tpl", picon_proto);
 		}
 	}
 }

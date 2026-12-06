@@ -566,15 +566,27 @@ void camd35_cacheex_feature_trigger(struct s_client *cl, int32_t feature, uint8_
 				return;
 			}
 
-			if(lgonly_tab->nfilts < 0 || lgonly_tab->nfilts > 255
-				|| ((size_t)lgonly_tab->nfilts * 2 + 1) > sizeof(payload) - 4)
+			if(lgonly_tab->nfilts < 0)
+			{
+				cacheex_filter_unlock();
+				return;
+			}
+
+			uint32_t valid_nfilts = 0;
+			for(j = 0; j < (size_t)lgonly_tab->nfilts; j++)
+			{
+				if(lgonly_tab->filts[j].caid)
+					{ valid_nfilts++; }
+			}
+
+			if(valid_nfilts > 255 || ((size_t)valid_nfilts * 2 + 1) > sizeof(payload) - 4)
 			{
 				cacheex_filter_unlock();
 				cs_log_dbg(D_CACHEEX, "ERROR: too much localgenerated only caidtab-entries (max. 255)");
 				return;
 			}
 
-			size += (uint16_t)(lgonly_tab->nfilts * 2 + 1);
+			size += (uint16_t)(valid_nfilts * 2 + 1);
 			if(size < 32)
 				size = 32;
 
@@ -582,10 +594,10 @@ void camd35_cacheex_feature_trigger(struct s_client *cl, int32_t feature, uint8_
 			i2b_buf(2, feature, payload + i);
 			i += 2;
 			// payload-size
-			i2b_buf(2, (lgonly_tab->nfilts * 2 + 1), payload + i); // n * caid + ctnum
+			i2b_buf(2, (valid_nfilts * 2 + 1), payload + i); // n * caid + ctnum
 			i += 2;
 			// set payload
-			payload[i] = (uint8_t)lgonly_tab->nfilts;
+			payload[i] = (uint8_t)valid_nfilts;
 			i += 1;
 
 			for(j = 0; j < (size_t)lgonly_tab->nfilts; j++)
@@ -595,10 +607,6 @@ void camd35_cacheex_feature_trigger(struct s_client *cl, int32_t feature, uint8_
 				{
 					i2b_buf(2, d->caid, payload + i);
 					i += 2;
-				}
-				else
-				{
-					continue;
 				}
 			}
 			cacheex_filter_unlock();
@@ -681,7 +689,7 @@ void camd35_cacheex_feature_trigger(struct s_client *cl, int32_t feature, uint8_
 				i += 2;
 			}
 			cacheex_filter_unlock();
-			camd35_cacheex_send_push_filter(cl, 2);
+			camd35_cacheex_send_push_filter(cl, mode);
 			break;
 		// no push after
 		case 8: ;
@@ -705,15 +713,27 @@ void camd35_cacheex_feature_trigger(struct s_client *cl, int32_t feature, uint8_
 				return;
 			}
 
-			if(ctab->cvnum < 0 || ctab->cvnum > 255
-				|| ((size_t)ctab->cvnum * 4 + 1) > sizeof(payload) - 4)
+			if(ctab->cvnum < 0)
+			{
+				cacheex_filter_unlock();
+				return;
+			}
+
+			uint32_t valid_cvnum = 0;
+			for(j = 0; j < (size_t)ctab->cvnum; j++)
+			{
+				if(ctab->cvdata[j].caid)
+					{ valid_cvnum++; }
+			}
+
+			if(valid_cvnum > 255 || ((size_t)valid_cvnum * 4 + 1) > sizeof(payload) - 4)
 			{
 				cacheex_filter_unlock();
 				cs_log_dbg(D_CACHEEX, "ERROR: too many no push after caidvaluetab-entries");
 				return;
 			}
 
-			size += (uint16_t)(ctab->cvnum * 4 + 1);
+			size += (uint16_t)(valid_cvnum * 4 + 1);
 			if(size < 32)
 				size = 32;
 
@@ -721,10 +741,10 @@ void camd35_cacheex_feature_trigger(struct s_client *cl, int32_t feature, uint8_
 			i2b_buf(2, feature, payload + i);
 			i += 2;
 			// payload-size
-			i2b_buf(2, (ctab->cvnum * 4 + 1), payload + i); // n * (caid2+value2) + cvnum
+			i2b_buf(2, (valid_cvnum * 4 + 1), payload + i); // n * (caid2+value2) + cvnum
 			i += 2;
 			// set payload
-			payload[i] = (uint8_t)ctab->cvnum;
+			payload[i] = (uint8_t)valid_cvnum;
 			i += 1;
 
 			for(j = 0; j < (size_t)ctab->cvnum; j++)
@@ -736,10 +756,6 @@ void camd35_cacheex_feature_trigger(struct s_client *cl, int32_t feature, uint8_
 					i += 2;
 					i2b_buf(2, d->value, payload + i);
 					i += 2;
-				}
-				else
-				{
-					continue;
 				}
 			}
 			cacheex_filter_unlock();
@@ -786,12 +802,11 @@ void camd35_cacheex_feature_trigger(struct s_client *cl, int32_t feature, uint8_
 			break;
 		// aio-version
 		case 32: ;
-			size += CS_AIO_VERSION_LEN;
+			uint8_t token[sizeof(CS_AIO_VERSION)];
+			memset(token, 0, sizeof(token));
+			size += sizeof(token);
 			if(size < 32)
 				size = 32;
-
-			uint8_t token[CS_AIO_VERSION_LEN];
-			memset(token, 0, sizeof(token));
 
 			// bitfield
 			i2b_buf(2, feature, payload + i);

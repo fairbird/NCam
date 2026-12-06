@@ -390,7 +390,7 @@ typedef uint8_t uint8_t;
 #ifdef CS_CACHEEX
 #ifdef CS_CACHEEX_AIO
 #define CS_AIO_VERSION "9.2.6"
-#define CS_AIO_VERSION_LEN		(sizeof(CS_AIO_VERSION))
+#define CS_AIO_VERSION_LEN		32
 #endif
 #endif
 #ifndef CS_TARGET
@@ -1588,7 +1588,7 @@ typedef struct ce_csp_t
 	FTAB            lg_only_in_tab;
 	uint8_t         lg_only_in_aio_only;
 	uint8_t         lg_only_remote_settings;
-	int32_t         feature_bitfield;
+	uint32_t        feature_bitfield;
 	CAIDVALUETAB    cacheex_nopushafter_tab;
 	char            aio_version[CS_AIO_VERSION_LEN];
 #endif

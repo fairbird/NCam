@@ -755,32 +755,7 @@ uint8_t chk_is_fixed_fallback(struct s_reader *rdr, ECM_REQUEST *er)
 #ifdef CS_CACHEEX_AIO
 uint8_t chk_lg_only(ECM_REQUEST *er, FTAB *lg_only_ftab)
 {
-	int32_t i, k;
-
-	if(!lg_only_ftab->nfilts)
-		return 0;
-
-	for(i = 0; i < lg_only_ftab->nfilts; i++)
-	{
-		uint16_t tcaid = lg_only_ftab->filts[i].caid;
-		if(tcaid && (tcaid == er->caid || (tcaid < 0x0100 && (er->caid >> 8) == tcaid))) // caid match
-		{
-			int32_t nprids = lg_only_ftab->filts[i].nprids;
-			if(!nprids) // No Provider ->Ok
-				{ return 1; }
-
-			for(k = 0; k < nprids; k++)
-			{
-				uint32_t prid = lg_only_ftab->filts[i].prids[k];
-				if(prid == NO_PROVID_VALUE || prid == er->prid) // Provider matches
-				{
-					return 1;
-				}
-			}
-		}
-	}
-
-	return 0;
+	return chk_lg_only_cp(er->caid, er->prid, lg_only_ftab);
 }
 
 uint8_t chk_lg_only_cp(uint16_t caid, uint32_t prid, FTAB *lg_only_ftab)

@@ -1269,12 +1269,12 @@ void camd35_send_extmode(struct s_client *cl, bool answer)
 	{
 		if(camd35_tcp_connect(cl))
 		{
-			camd35_send(cl, rbuf, 1); // send adds +20
+			camd35_send_without_timeout(cl, rbuf, 1); // send adds +20
 		}
 	}
 	else if(check_client(cl) && cl->account)
 	{
-		camd35_send(cl, rbuf, 1); // send adds +20
+		camd35_send_without_timeout(cl, rbuf, 1); // send adds +20
 	}
 }
 #endif

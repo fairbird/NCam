@@ -1527,24 +1527,6 @@ char* cxaio_ftab_to_buf(FTAB *lg_only_ftab)
 	return ret;
 }
 
-FTAB caidtab2ftab(CAIDTAB *ctab)
-{
-	int i;
-	FTAB ftab;
-	memset(&ftab, 0, sizeof(ftab));
-
-	for(i=0; i<ctab->ctnum; i++)
-	{
-		FILTER d;
-		memset(&d, 0, sizeof(d));
-		d.caid = ctab->ctdata[i].caid;
-		d.prids[d.nprids] = NO_PROVID_VALUE;
-		d.nprids++;
-		ftab_add(&ftab, &d);
-	}
-	return ftab;
-}
-
 void caidtab2ftab_add(CAIDTAB *lgonly_ctab, FTAB *lgonly_tab)
 {
 	int j, k, l, rc;
