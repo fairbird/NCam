@@ -470,7 +470,11 @@ int32_t cacheex_add_stats(struct s_client *cl, uint16_t caid, uint16_t srvid, ui
 
 	// create list if doesn't exist
 	if(!cl->ll_cacheex_stats)
-		{ cl->ll_cacheex_stats = ll_create("ll_cacheex_stats"); }
+	{
+		cl->ll_cacheex_stats = ll_create("ll_cacheex_stats");
+		if(!cl->ll_cacheex_stats)
+			{ return 0; }
+	}
 
 	time_t now = time((time_t *)0);
 	LL_ITER itr = ll_iter_create(cl->ll_cacheex_stats);

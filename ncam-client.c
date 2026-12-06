@@ -596,9 +596,6 @@ void kill_all_clients(void)
 				cs_log("killing client %s", cl->account->usr);
 			}
 			kill_thread(cl);
-#ifdef CS_CACHEEX_AIO
-			ll_destroy_data(&cl->ll_cacheex_stats);
-#endif
 		}
 	}
 	NULLFREE(processUsername);
@@ -904,6 +901,9 @@ void free_client(struct s_client *cl)
 	}
 
 	ll_destroy_data(&cl->cascadeusers);
+#ifdef CS_CACHEEX
+	ll_destroy_data(&cl->ll_cacheex_stats);
+#endif
 
 	ftab_clear(&cl->ftab);
 	ftab_clear(&cl->fchid);
