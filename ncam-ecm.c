@@ -61,6 +61,11 @@ static int8_t ecm_cache_init_done = 0;
 
 void free_ecm_cache(void)
 {
+	if(!ecm_cache_init_done)
+		{ return; }
+
+	ecm_cache_cleanup(true);
+	ecm_cache_init_done = 0;
 	deinitialize_hash_table(&ht_ecm_cache);
 	pthread_rwlock_destroy(&ecm_cache_lock);
 }
@@ -68,21 +73,53 @@ void free_ecm_cache(void)
 void init_ecm_cache(void)
 {
 #ifdef CS_CACHEEX
-	if(cfg.cw_cache_size > 0 || cfg.cw_cache_memory > 0)
+	if(ecm_cache_init_done)
+		{ return; }
+
+	if(cfg.ecm_cache_size > 0 || cfg.ecm_cache_memory > 0)
 	{
 		init_hash_table(&ht_ecm_cache, &ll_ecm_cache);
 		if (pthread_rwlock_init(&ecm_cache_lock,NULL) != 0)
-			{ cs_log("Error creating lock ecm_cache_lock!"); }
+		{
+			deinitialize_hash_table(&ht_ecm_cache);
+			cs_log("Error creating lock ecm_cache_lock!");
+		}
 		else
 			{ ecm_cache_init_done = 1; }
 	}
 #endif
 }
 
-static uint8_t time_sort(ECM_CACHE *a, ECM_CACHE *b)
+static size_t ecm_cache_mem_usage(void)
 {
-	if (((int64_t)(a->upd_time.time) * 1000ull + (int64_t) a->upd_time.millitm) == ((int64_t)(b->upd_time.time) * 1000ull + (int64_t) b->upd_time.millitm)) return 0;
-	return (((int64_t)(a->upd_time.time) * 1000ull + (int64_t) a->upd_time.millitm) > ((int64_t)(b->upd_time.time) * 1000ull + (int64_t) b->upd_time.millitm)) ? -1 : 1;
+	size_t count = tommy_hashlin_count(&ht_ecm_cache);
+	return tommy_hashlin_memory_usage(&ht_ecm_cache)
+		+ count * (sizeof(ECM_CACHE) - sizeof(tommy_hashlin_node));
+}
+
+static bool ecm_cache_is_full(void)
+{
+	if(cfg.ecm_cache_size && tommy_hashlin_count(&ht_ecm_cache) >= cfg.ecm_cache_size)
+		{ return true; }
+
+	if(cfg.ecm_cache_memory)
+	{
+		uint64_t mem_limit = (uint64_t)cfg.ecm_cache_memory * 1024ULL * 1024ULL;
+		if((uint64_t)ecm_cache_mem_usage() + sizeof(ECM_CACHE) > mem_limit)
+			{ return true; }
+	}
+
+	return false;
+}
+
+static inline void ecm_cache_touch(ECM_CACHE *ecm_cache)
+{
+	cs_ftime(&ecm_cache->upd_time);
+	if(ecm_cache->ll_node.next != NULL)
+	{
+		remove_elem_list(&ll_ecm_cache, &ecm_cache->ll_node);
+		tommy_list_insert_tail(&ll_ecm_cache, &ecm_cache->ll_node, ecm_cache);
+	}
 }
 
 static int compare_csp_hash_ecmcache(const void *arg, const void *obj)
@@ -101,11 +138,12 @@ void ecm_cache_cleanup(bool force)
 	ECM_CACHE *ecm_cache;
 	node *i, *i_next;
 	uint32_t ll_c = 0;
-	uint32_t ll_ten_percent = (uint)tommy_list_count(&ll_ecm_cache)*0.1; // 10 percent of cache
+	uint32_t count = tommy_hashlin_count(&ht_ecm_cache);
+	uint32_t to_evict = count / 10; // 10 percent of cache
+	if(count > 0 && to_evict == 0)
+		{ to_evict = 1; }
 
-	if(!force)
-		sort_list(&ll_ecm_cache, time_sort);
-
+	// ll_ecm_cache is maintained in LRU order (oldest at head, newest at tail)
 	i = get_first_node_list(&ll_ecm_cache);
 	while(i)
 	{
@@ -120,15 +158,15 @@ void ecm_cache_cleanup(bool force)
 		}
 		if(!force)
 		{
-			++ll_c;
-
-			if(ll_c < ll_ten_percent)
+			if(ll_c < to_evict)
 			{
 				remove_elem_list(&ll_ecm_cache, &ecm_cache->ll_node);
 				remove_elem_hash_table(&ht_ecm_cache, &ecm_cache->ht_node);
 				NULLFREE(ecm_cache);
+				++ll_c;
 			}
-			else{
+			else
+			{
 				break;
 			}
 		}
@@ -3025,53 +3063,52 @@ void write_ecm_answer_fromcache(struct s_write_from_cache *wfc)
 #ifdef CS_CACHEEX_AIO
 static bool ecm_cache_check(ECM_REQUEST *er)
 {
-	if(ecm_cache_init_done && cfg.ecm_cache_droptime > 0)
+	if(ecm_cache_init_done && cfg.ecm_cache_droptime > 0 && (cfg.ecm_cache_size > 0 || cfg.ecm_cache_memory > 0))
 	{
 		ECM_CACHE *ecm_cache = NULL;
 		SAFE_RWLOCK_WRLOCK(&ecm_cache_lock);
 		ecm_cache = find_hash_table(&ht_ecm_cache, &er->csp_hash, sizeof(uint32_t), &compare_csp_hash_ecmcache);
 		if(!ecm_cache)
 		{
-			// ecm_cache-size(count/memory) pre-check
-			if(
-				(cfg.ecm_cache_size && (cfg.ecm_cache_size > tommy_hashlin_count(&ht_ecm_cache)))
-				|| 	(cfg.ecm_cache_memory && (cfg.ecm_cache_memory*1024*1024 > tommy_hashlin_memory_usage(&ht_ecm_cache)))
-			)
+			while(ecm_cache_is_full())
 			{
-				if(cs_malloc(&ecm_cache, sizeof(ECM_CACHE)))
-				{
-					ecm_cache->csp_hash = er->csp_hash;
-					cs_ftime(&ecm_cache->first_recv_time);
-					cs_ftime(&ecm_cache->upd_time);
+				node *head = get_first_node_list(&ll_ecm_cache);
+				if(!head)
+					{ break; }
 
-					tommy_hashlin_insert(&ht_ecm_cache, &ecm_cache->ht_node, ecm_cache, tommy_hash_u32(0, &er->csp_hash, sizeof(er->csp_hash)));
-					tommy_list_insert_tail(&ll_ecm_cache, &ecm_cache->ll_node, ecm_cache);
-
-					SAFE_RWLOCK_UNLOCK(&ecm_cache_lock);
-					return true;
-				}
-				else{
-					SAFE_RWLOCK_UNLOCK(&ecm_cache_lock);
-					cs_log("[ecm_cache] ERROR: NO added HASH to ecm_cache!!");
-					return false;
-				}
+				ECM_CACHE *oldest = get_data_from_node(head);
+				remove_elem_list(&ll_ecm_cache, &oldest->ll_node);
+				remove_elem_hash_table(&ht_ecm_cache, &oldest->ht_node);
+				NULLFREE(oldest);
 			}
-			else{
-				// clean cache call;
+			if(cs_malloc(&ecm_cache, sizeof(ECM_CACHE)))
+			{
+				ecm_cache->csp_hash = er->csp_hash;
+				cs_ftime(&ecm_cache->first_recv_time);
+				ecm_cache->upd_time = ecm_cache->first_recv_time;
+
+				tommy_hashlin_insert(&ht_ecm_cache, &ecm_cache->ht_node, ecm_cache, tommy_hash_u32(0, &er->csp_hash, sizeof(er->csp_hash)));
+				tommy_list_insert_tail(&ll_ecm_cache, &ecm_cache->ll_node, ecm_cache);
+
 				SAFE_RWLOCK_UNLOCK(&ecm_cache_lock);
-				ecm_cache_cleanup(true);
+				return true;
+			}
+			else
+			{
+				SAFE_RWLOCK_UNLOCK(&ecm_cache_lock);
+				cs_log("[ecm_cache] ERROR: NO added HASH to ecm_cache!!");
 				return false;
 			}
 		}
 		// ecm found
-		else{
-			int64_t gone_diff = 0;
-			gone_diff = comp_timeb(&er->tps, &ecm_cache->first_recv_time);
-			cs_ftime(&ecm_cache->upd_time);
+		else
+		{
+			int64_t gone_diff = comp_timeb(&er->tps, &ecm_cache->first_recv_time);
+			ecm_cache_touch(ecm_cache);
 
-			if(gone_diff >= cfg.ecm_cache_droptime * 1000)
+			if(gone_diff >= (int64_t)cfg.ecm_cache_droptime * 1000)
 			{
-				cs_log_dbg(D_CW_CACHE, "[ecm_cache] ECM drop, current ecm_cache_size: %i - ecm_cache-mem-size: %i MiB", count_hash_table(&ht_ecm_cache), (int)(tommy_hashlin_memory_usage(&ht_ecm_cache)/1024/1024));
+				cs_log_dbg(D_CW_CACHE, "[ecm_cache] ECM drop, current ecm_cache_size: %i - ecm_cache-mem-size: %zu MiB", count_hash_table(&ht_ecm_cache), ecm_cache_mem_usage() / (1024 * 1024));
 				SAFE_RWLOCK_UNLOCK(&ecm_cache_lock);
 				return false;
 			}
@@ -3080,7 +3117,8 @@ static bool ecm_cache_check(ECM_REQUEST *er)
 		SAFE_RWLOCK_UNLOCK(&ecm_cache_lock);
 		return true;
 	}
-	else{
+	else
+	{
 		cs_log_dbg(D_CW_CACHE,"[ecm_cache] ecm_cache_init_done %i cfg.ecm_cache_size: %"PRIu32" cfg.ecm_cache_memory %"PRIu32" MiB", ecm_cache_init_done, cfg.ecm_cache_size, cfg.ecm_cache_memory);
 		return true;
 	}

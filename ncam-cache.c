@@ -106,11 +106,17 @@ static uint32_t lg_cache_size = 0;
 void init_cw_cache(void)
 {
 #ifdef CS_CACHEEX
+	if(cw_cache_init_done)
+		{ return; }
+
 	if(cfg.cw_cache_size > 0 || cfg.cw_cache_memory > 0)
 	{
 		init_hash_table(&ht_cw_cache, &ll_cw_cache);
 		if (pthread_rwlock_init(&cw_cache_lock,NULL) != 0)
-			{ cs_log("Error creating lock cw_cache_lock!"); }
+		{
+			deinitialize_hash_table(&ht_cw_cache);
+			cs_log("Error creating lock cw_cache_lock!");
+		}
 		else
 			{ cw_cache_init_done = 1; }
 	}
@@ -131,15 +137,22 @@ void free_cache(void)
 {
 	cleanup_cache(true);
 #ifdef CS_CACHEEX_AIO
-	cw_cache_cleanup(true);
+	if(cw_cache_init_done)
+	{
+		cw_cache_cleanup(true);
+		ecm_cache_cleanup(true);
+		cw_cache_init_done = 0;
+		deinitialize_hash_table(&ht_cw_cache);
+		pthread_rwlock_destroy(&cw_cache_lock);
+	}
 	ecm_cache_cleanup(true);
-	cw_cache_init_done = 0;
-	deinitialize_hash_table(&ht_cw_cache);
-	pthread_rwlock_destroy(&cw_cache_lock);
 #endif
-	cache_init_done = 0;
-	deinitialize_hash_table(&ht_cache);
-	pthread_rwlock_destroy(&cache_lock);
+	if(cache_init_done)
+	{
+		cache_init_done = 0;
+		deinitialize_hash_table(&ht_cache);
+		pthread_rwlock_destroy(&cache_lock);
+	}
 }
 
 #ifdef CS_CACHEEX_AIO
@@ -167,10 +180,36 @@ static uint8_t count_sort(CW *a, CW *b)
 }
 
 #ifdef CS_CACHEEX_AIO
-static uint8_t time_sort(CW_CACHE *a, CW_CACHE *b)
+static size_t cw_cache_mem_usage(void)
 {
-	if (((int64_t)(a->upd_time.time) * 1000ull + (int64_t) a->upd_time.millitm) == ((int64_t)(b->upd_time.time) * 1000ull + (int64_t) b->upd_time.millitm)) return 0;
-	return (((int64_t)(a->upd_time.time) * 1000ull + (int64_t) a->upd_time.millitm) > ((int64_t)(b->upd_time.time) * 1000ull + (int64_t) b->upd_time.millitm)) ? -1 : 1;
+	size_t count = tommy_hashlin_count(&ht_cw_cache);
+	return tommy_hashlin_memory_usage(&ht_cw_cache)
+		+ count * (sizeof(CW_CACHE) - sizeof(tommy_hashlin_node));
+}
+
+static bool cw_cache_is_full(void)
+{
+	if(cfg.cw_cache_size && tommy_hashlin_count(&ht_cw_cache) >= cfg.cw_cache_size)
+		{ return true; }
+
+	if(cfg.cw_cache_memory)
+	{
+		uint64_t mem_limit = (uint64_t)cfg.cw_cache_memory * 1024ULL * 1024ULL;
+		if((uint64_t)cw_cache_mem_usage() + sizeof(CW_CACHE) > mem_limit)
+			{ return true; }
+	}
+
+	return false;
+}
+
+static inline void cw_cache_touch(CW_CACHE *cw_cache)
+{
+	cs_ftime(&cw_cache->upd_time);
+	if(cw_cache->ll_node.next != NULL)
+	{
+		remove_elem_list(&ll_cw_cache, &cw_cache->ll_node);
+		tommy_list_insert_tail(&ll_cw_cache, &cw_cache->ll_node, cw_cache);
+	}
 }
 #endif
 
@@ -549,7 +588,7 @@ CW_CACHE_SETTING get_cw_cache(ECM_REQUEST *er)
 
 static bool cw_cache_check(ECM_REQUEST *er)
 {
-	if(cw_cache_init_done)
+	if(cw_cache_init_done && (cfg.cw_cache_size > 0 || cfg.cw_cache_memory > 0))
 	{
 		CW_CACHE_SETTING cw_cache_setting = get_cw_cache(er);
 		if(cw_cache_setting.mode > 0)
@@ -557,42 +596,39 @@ static bool cw_cache_check(ECM_REQUEST *er)
 			CW_CACHE *cw_cache = NULL;
 			SAFE_RWLOCK_WRLOCK(&cw_cache_lock);
 			cw_cache = find_hash_table(&ht_cw_cache, &er->cw, sizeof(er->cw), &compare_cw_cache);
-			// add cw to ht_cw_cache if < cw_cache_size
+			// add cw to ht_cw_cache (evicting oldest LRU entry inline if full)
 			if(!cw_cache)
 			{
-				// cw_cache-size(count/memory) pre-check
-				if(
-					(cfg.cw_cache_size && (cfg.cw_cache_size > tommy_hashlin_count(&ht_cw_cache)))
-					|| 	(cfg.cw_cache_memory && (cfg.cw_cache_memory*1024*1024 > (2 * tommy_hashlin_memory_usage(&ht_cw_cache))))
-				)
+				while(cw_cache_is_full())
 				{
-					if(cs_malloc(&cw_cache, sizeof(CW_CACHE)))
-					{
-						memcpy(cw_cache->cw, er->cw, sizeof(er->cw));
-						cw_cache->caid = er->caid;
-						cw_cache->prid = er->prid;
-						cw_cache->srvid = er->srvid;
-						cs_ftime(&cw_cache->first_recv_time);
-						cs_ftime(&cw_cache->upd_time);
+					node *head = get_first_node_list(&ll_cw_cache);
+					if(!head)
+						{ break; }
 
-						tommy_hashlin_insert(&ht_cw_cache, &cw_cache->ht_node, cw_cache, tommy_hash_u32(0, &er->cw, sizeof(er->cw)));
-						tommy_list_insert_tail(&ll_cw_cache, &cw_cache->ll_node, cw_cache);
+					CW_CACHE *oldest = get_data_from_node(head);
+					remove_elem_list(&ll_cw_cache, &oldest->ll_node);
+					remove_elem_hash_table(&ht_cw_cache, &oldest->ht_node);
+					NULLFREE(oldest);
+				}
+				if(cs_malloc(&cw_cache, sizeof(CW_CACHE)))
+				{
+					memcpy(cw_cache->cw, er->cw, sizeof(er->cw));
+					cw_cache->caid = er->caid;
+					cw_cache->prid = er->prid;
+					cw_cache->srvid = er->srvid;
+					cs_ftime(&cw_cache->first_recv_time);
+					cw_cache->upd_time = cw_cache->first_recv_time;
 
-						SAFE_RWLOCK_UNLOCK(&cw_cache_lock);
-						return true;
-					}
-					else
-					{
-						SAFE_RWLOCK_UNLOCK(&cw_cache_lock);
-						cs_log("[cw_cache] ERROR: NO added HASH to cw_cache!!");
-						return false;
-					}
+					tommy_hashlin_insert(&ht_cw_cache, &cw_cache->ht_node, cw_cache, tommy_hash_u32(0, &er->cw, sizeof(er->cw)));
+					tommy_list_insert_tail(&ll_cw_cache, &cw_cache->ll_node, cw_cache);
+
+					SAFE_RWLOCK_UNLOCK(&cw_cache_lock);
+					return true;
 				}
 				else
 				{
-					// clean cache call;
 					SAFE_RWLOCK_UNLOCK(&cw_cache_lock);
-					cw_cache_cleanup(false);
+					cs_log("[cw_cache] ERROR: NO added HASH to cw_cache!!");
 					return false;
 				}
 			}
@@ -604,6 +640,7 @@ static bool cw_cache_check(ECM_REQUEST *er)
 				int8_t drop_cw = 0;
 				int64_t gone_diff = 0;
 
+				cw_cache_touch(cw_cache);
 				gone_diff = comp_timeb(&er->tps, &cw_cache->first_recv_time);
 
 				if(D_CW_CACHE & cs_dblevel)
@@ -624,14 +661,12 @@ static bool cw_cache_check(ECM_REQUEST *er)
 
 					if(cw_cache->srvid == er->srvid && cw_cache->caid == er->caid) // same cw for same caid&srvid
 					{
-						cs_ftime(&cw_cache->upd_time);
 						cs_log_dbg(D_CW_CACHE,"[late CW] cache: %04X:%06X:%04X:%s | in: %04X:%06X:%04X:%s | diff(now): %"PRIi64" ms > %"PRIu16" - %s - hop %i%s", cw_cache->caid, cw_cache->prid, cw_cache->srvid, cw1, er->caid, er->prid, er->srvid, cw2, gone_diff, cw_cache_setting.timediff_old_cw, (er->selected_reader && cs_strlen(er->selected_reader->label)) ? er->selected_reader->label : username(er->cacheex_src), ll_count(er->csp_lastnodes), (er->localgenerated) ? " (lg)" : "");
 						drop_cw=1;
 
 					}
 					else if(cw_cache->srvid != er->srvid) // same cw for different srvid & late
 					{
-						cs_ftime(&cw_cache->upd_time);
 						cs_log_dbg(D_CW_CACHE,"[dupe&late CW] cache: %04X:%06X:%04X:%s | in: %04X:%06X:%04X:%s| diff(now): %"PRIi64" ms - %s - hop %i%s", cw_cache->caid, cw_cache->prid, cw_cache->srvid, cw1, er->caid, er->prid, er->srvid, cw2, gone_diff, (er->selected_reader && cs_strlen(er->selected_reader->label)) ? er->selected_reader->label : username(er->cacheex_src), ll_count(er->csp_lastnodes), (er->localgenerated) ? " (lg)" : "");
 						drop_cw = 1;
 					}
@@ -651,7 +686,7 @@ static bool cw_cache_check(ECM_REQUEST *er)
 					if(cw_cache_setting.mode > 1 && drop_cw)
 					{
 						// cw_cache->drop_count++;
-						cs_log_dbg(D_CW_CACHE,"incoming CW dropped - current cw_cache_size: %i - cw_cache-mem-size: %iMiB", count_hash_table(&ht_cw_cache), 2*(int)tommy_hashlin_memory_usage(&ht_cw_cache)/1024/1024);
+						cs_log_dbg(D_CW_CACHE,"incoming CW dropped - current cw_cache_size: %i - cw_cache-mem-size: %zu MiB", count_hash_table(&ht_cw_cache), cw_cache_mem_usage() / (1024 * 1024));
 						SAFE_RWLOCK_UNLOCK(&cw_cache_lock);
 						return false;
 					}
@@ -846,11 +881,12 @@ void cw_cache_cleanup(bool force)
 	node *i, *i_next;
 
 	uint32_t ll_c = 0;
-	uint32_t ll_ten_percent = (uint)tommy_list_count(&ll_cw_cache)*0.1; // 10 percent of cache
+	uint32_t count = tommy_hashlin_count(&ht_cw_cache);
+	uint32_t to_evict = count / 10; // 10 percent of cache
+	if(count > 0 && to_evict == 0)
+		{ to_evict = 1; }
 
-	if(!force)
-		sort_list(&ll_cw_cache, time_sort);
-
+	// ll_cw_cache is maintained in LRU order (oldest at head, newest at tail)
 	i = get_first_node_list(&ll_cw_cache);
 	while(i)
 	{
@@ -865,15 +901,15 @@ void cw_cache_cleanup(bool force)
 		}
 		if(!force)
 		{
-			++ll_c;
-
-			if(ll_c < ll_ten_percent)
+			if(ll_c < to_evict)
 			{
 				remove_elem_list(&ll_cw_cache, &cw_cache->ll_node);
 				remove_elem_hash_table(&ht_cw_cache, &cw_cache->ht_node);
 				NULLFREE(cw_cache);
+				++ll_c;
 			}
-			else{
+			else
+			{
 				break;
 			}
 		}
