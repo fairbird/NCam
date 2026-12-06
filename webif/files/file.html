@@ -9,7 +9,8 @@
 	<DIV CLASS="filterform">##FILTERFORM##</DIV>
 	<form action="files.html" method="post">
 		<input type="hidden" name="file" value="##PART##">
-		<textarea name="filecontent" class="editor">##FILECONTENT##</textarea>
+		<textarea name="filecontent" class="editor" id="filecontent">##FILECONTENT##</textarea>
 		<P ID="filesubmit">##WRITEPROTECTION##<input type="submit" name="action" value="Save" title="Save file" ##BTNDISABLED##></P>
 	</form>
+<script type="text/javascript">if("##ISLOGFILE##" === "1"){var fc = document.getElementById("filecontent"); if(fc){fc.scrollTop = fc.scrollHeight; setTimeout(function(){fc.scrollTop = fc.scrollHeight;}, 0);}}</script>
 ##TPLFOOTER##

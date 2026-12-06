@@ -348,6 +348,49 @@ int32_t webif_write_raw(char *buf, FILE *f, int32_t len)
 		return fwrite(buf, 1, len, f);
 }
 
+bool webif_write_all(const char *buf, FILE *f, size_t len)
+{
+	size_t written = 0;
+	while(written < len)
+	{
+		size_t chunk = len - written;
+		if(chunk > INT32_MAX)
+			{ chunk = INT32_MAX; }
+		errno = 0;
+#ifdef WITH_SSL
+		if(ssl_active)
+		{
+			int ret = SSL_write((SSL *)f, buf + written, (int)chunk);
+			if(ret > 0)
+			{
+				written += (size_t)ret;
+				continue;
+			}
+			int ssl_err = SSL_get_error((SSL *)f, ret);
+			if(ssl_err == SSL_ERROR_SYSCALL && errno == EINTR)
+				{ continue; }
+			return false;
+		}
+		else
+#endif
+		{
+			size_t ret = fwrite(buf + written, 1, chunk, f);
+			if(ret > 0)
+			{
+				written += ret;
+				continue;
+			}
+			if(errno == EINTR)
+			{
+				clearerr(f);
+				continue;
+			}
+			return false;
+		}
+	}
+	return true;
+}
+
 int32_t webif_write(char *buf, FILE *f)
 {
 	return webif_write_raw(buf, f, cs_strlen(buf));
@@ -366,7 +409,7 @@ int32_t webif_read(char *buf, int32_t num, FILE *f)
 		return read(fileno(f), buf, num);
 }
 
-void send_headers(FILE *f, int32_t status, char *title, char *extra, char *mime, int32_t cache, int32_t length, char *content, int8_t forcePlain)
+void send_headers(FILE *f, int32_t status, char *title, char *extra, char *mime, int32_t cache, int64_t length, char *content, int8_t forcePlain)
 {
 	time_t now;
 	char timebuf[32];
@@ -399,11 +442,11 @@ void send_headers(FILE *f, int32_t status, char *title, char *extra, char *mime,
 		{
 			pos += snprintf(pos, sizeof(buf) - (pos - buf), "Cache-Control: public, max-age=7200\r\n");
 		}
-		pos += snprintf(pos, sizeof(buf) - (pos - buf), "Content-Length: %d\r\n", length);
+		pos += snprintf(pos, sizeof(buf) - (pos - buf), "Content-Length: %" PRId64 "\r\n", length);
 		pos += snprintf(pos, sizeof(buf) - (pos - buf), "Last-Modified: %s\r\n", timebuf);
 		if(content)
 		{
-			uint32_t checksum = (uint32_t)crc32(0L, (uint8_t *)content, length);
+			uint32_t checksum = (uint32_t)crc32(0L, (uint8_t *)content, (uint32_t)length);
 			pos += snprintf(pos, sizeof(buf) - (pos - buf), "ETag: \"%u\"\r\n", checksum == 0 ? 1 : checksum);
 		}
 	}

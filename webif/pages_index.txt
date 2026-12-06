@@ -195,6 +195,7 @@ REFRESH                       include/refresh.html
 
 CLEARLOG                      logmenu/log_clearlog.html
 CLEARUSERLOG                  logmenu/log_clearuserlog.html
+DOWNLOADLOG                   logmenu/log_downloadlog.html
 LOGMENUDISABLELOG             logmenu/log_disablelogmenu.html
 LOGMENUFILTERFORM             logmenu/log_filterform.html
 LOGMENUONOFF                  logmenu/log_logmenuonoff.html

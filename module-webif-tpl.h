@@ -23,6 +23,8 @@ struct templatevars
 	uint32_t tmpalloc;
 	char **names;
 	char **values;
+	size_t *varlens;
+	size_t *varallocs;
 	uint8_t *vartypes;
 	char **tmp;
 	uint8_t messages;

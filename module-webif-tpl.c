@@ -142,32 +142,67 @@ void tpl_addVar(struct templatevars *vars, uint8_t addmode, const char *name, co
 	{
 		if((*vars).varsalloc <= (*vars).varscnt)
 		{
-			if(!cs_realloc(&(*vars).names, (*vars).varsalloc * 2 * sizeof(char **))) { return; }
-			if(!cs_realloc(&(*vars).values, (*vars).varsalloc * 2 * sizeof(char **))) { return; }
-			if(!cs_realloc(&(*vars).vartypes, (*vars).varsalloc * 2 * sizeof(uint8_t *))) { return; }
-			(*vars).varsalloc = (*vars).varscnt * 2;
+			uint32_t newalloc = (*vars).varsalloc * 2;
+			char **new_names = realloc((*vars).names, newalloc * sizeof(*new_names));
+			if(!new_names) { return; }
+			(*vars).names = new_names;
+			char **new_values = realloc((*vars).values, newalloc * sizeof(*new_values));
+			if(!new_values) { return; }
+			(*vars).values = new_values;
+			size_t *new_varlens = realloc((*vars).varlens, newalloc * sizeof(*new_varlens));
+			if(!new_varlens) { return; }
+			(*vars).varlens = new_varlens;
+			size_t *new_varallocs = realloc((*vars).varallocs, newalloc * sizeof(*new_varallocs));
+			if(!new_varallocs) { return; }
+			(*vars).varallocs = new_varallocs;
+			uint8_t *new_vartypes = realloc((*vars).vartypes, newalloc * sizeof(*new_vartypes));
+			if(!new_vartypes) { return; }
+			(*vars).vartypes = new_vartypes;
+			(*vars).varsalloc = newalloc;
 		}
-		int32_t len = cs_strlen(name) + 1;
-		if(!cs_malloc(&tmp, len)) { return; }
-		memcpy(tmp, name, len);
+		size_t namelen = cs_strlen(name) + 1;
+		if(!cs_malloc(&tmp, namelen)) { return; }
+		memcpy(tmp, name, namelen);
 		(*vars).names[(*vars).varscnt] = tmp;
-		len = cs_strlen(value) + 1;
-		if(!cs_malloc(&tmp, len))
+		size_t valuelen = cs_strlen(value);
+		size_t alloc = valuelen + 1;
+		if(!cs_malloc(&tmp, alloc))
 		{
 			NULLFREE((*vars).names[(*vars).varscnt]);
 			return;
 		}
-		memcpy(tmp, value, len);
+		memcpy(tmp, value, alloc);
 		(*vars).values[(*vars).varscnt] = tmp;
+		(*vars).varlens[(*vars).varscnt] = valuelen;
+		(*vars).varallocs[(*vars).varscnt] = alloc;
 		(*vars).vartypes[(*vars).varscnt] = addmode;
 		(*vars).varscnt++;
 	}
 	else
 	{
-		int32_t oldlen = 0, newlen = cs_strlen(value);
-		if(addmode == TPLAPPEND || addmode == TPLAPPENDONCE) { oldlen = cs_strlen((*vars).values[i]); }
-		if(!cs_realloc(&((*vars).values[i]), oldlen + newlen + 1)) { return; }
-		memcpy((*vars).values[i] + oldlen, value, newlen + 1);
+		size_t oldlen = 0, newlen = cs_strlen(value);
+		if(addmode == TPLAPPEND || addmode == TPLAPPENDONCE) { oldlen = (*vars).varlens[i]; }
+		if(newlen > SIZE_MAX - oldlen - 1) { return; }
+		size_t needed = oldlen + newlen + 1;
+		if(needed > (*vars).varallocs[i])
+		{
+			size_t newalloc = (*vars).varallocs[i] ? (*vars).varallocs[i] : 1;
+			while(newalloc < needed)
+			{
+				if(newalloc > (SIZE_MAX / 2))
+				{
+					newalloc = needed;
+					break;
+				}
+				newalloc *= 2;
+			}
+			char *newbuf = realloc((*vars).values[i], newalloc);
+			if(!newbuf) { return; }
+			(*vars).values[i] = newbuf;
+			(*vars).varallocs[i] = newalloc;
+		}
+		memmove((*vars).values[i] + oldlen, value, newlen + 1);
+		(*vars).varlens[i] = oldlen + newlen;
 		(*vars).vartypes[i] = addmode;
 	}
 	return;
@@ -249,11 +284,14 @@ char *tpl_getVar(struct templatevars *vars, const char *name)
 			{
 				(*vars).values[i] = result;
 				result[0] = '\0';
+				(*vars).varlens[i] = 0;
 				return result;
 			}
 			else
 			{
 				(*vars).values[i][0] = '\0';
+				(*vars).varlens[i] = 0;
+				(*vars).varallocs[i] = 1;
 				return tpl_addTmp(vars, result);
 			}
 		}
@@ -271,28 +309,47 @@ struct templatevars *tpl_create(void)
 	(*vars).varscnt = 0;
 	(*vars).tmpalloc = 64;
 	(*vars).tmpcnt = 0;
-	if(!cs_malloc(&(*vars).names, (*vars).varsalloc * sizeof(char **)))
+	if(!cs_malloc(&(*vars).names, (*vars).varsalloc * sizeof(*(*vars).names)))
 	{
 		NULLFREE(vars);
 		return NULL;
 	}
-	if(!cs_malloc(&(*vars).values, (*vars).varsalloc * sizeof(char **)))
-	{
-		NULLFREE((*vars).names);
-		NULLFREE(vars);
-		return NULL;
-	}
-	if(!cs_malloc(&(*vars).vartypes, (*vars).varsalloc * sizeof(uint8_t *)))
+	if(!cs_malloc(&(*vars).values, (*vars).varsalloc * sizeof(*(*vars).values)))
 	{
 		NULLFREE((*vars).names);
-		NULLFREE((*vars).values);
 		NULLFREE(vars);
 		return NULL;
 	}
-	if(!cs_malloc(&(*vars).tmp, (*vars).tmpalloc * sizeof(char **)))
+	if(!cs_malloc(&(*vars).varlens, (*vars).varsalloc * sizeof(*(*vars).varlens)))
 	{
 		NULLFREE((*vars).names);
 		NULLFREE((*vars).values);
+		NULLFREE(vars);
+		return NULL;
+	}
+	if(!cs_malloc(&(*vars).varallocs, (*vars).varsalloc * sizeof(*(*vars).varallocs)))
+	{
+		NULLFREE((*vars).names);
+		NULLFREE((*vars).values);
+		NULLFREE((*vars).varlens);
+		NULLFREE(vars);
+		return NULL;
+	}
+	if(!cs_malloc(&(*vars).vartypes, (*vars).varsalloc * sizeof(*(*vars).vartypes)))
+	{
+		NULLFREE((*vars).names);
+		NULLFREE((*vars).values);
+		NULLFREE((*vars).varlens);
+		NULLFREE((*vars).varallocs);
+		NULLFREE(vars);
+		return NULL;
+	}
+	if(!cs_malloc(&(*vars).tmp, (*vars).tmpalloc * sizeof(*(*vars).tmp)))
+	{
+		NULLFREE((*vars).names);
+		NULLFREE((*vars).values);
+		NULLFREE((*vars).varlens);
+		NULLFREE((*vars).varallocs);
 		NULLFREE((*vars).vartypes);
 		NULLFREE(vars);
 		return NULL;
@@ -311,6 +368,8 @@ void tpl_clear(struct templatevars *vars)
 	}
 	NULLFREE((*vars).names);
 	NULLFREE((*vars).values);
+	NULLFREE((*vars).varlens);
+	NULLFREE((*vars).varallocs);
 	NULLFREE((*vars).vartypes);
 	for(i = (*vars).tmpcnt - 1; i >= 0; --i)
 	{
@@ -533,10 +592,14 @@ char *tpl_getTpl(struct templatevars *vars, const char *name)
 	char *pch, *pch2, *tpl = tplorg;
 	char varname[33];
 
-	int32_t tmp, respos = 0;
-	int32_t allocated = 2 * cs_strlen(tpl) + 1;
+	size_t tmp, respos = 0;
+	size_t allocated = 2 * cs_strlen(tpl) + 1;
 	char *result;
-	if(!cs_malloc(&result, allocated)) { return ""; }
+	if(!cs_malloc(&result, allocated))
+	{
+		NULLFREE(tplorg);
+		return "";
+	}
 
 	while(tpl < tplend)
 	{
@@ -562,8 +625,13 @@ char *tpl_getTpl(struct templatevars *vars, const char *name)
 				tmp = cs_strlen(pch2);
 				if(tmp + respos + 2 >= allocated)
 				{
-					allocated = tmp + respos + 256;
-					if(!cs_realloc(&result, allocated)) { return ""; }
+					size_t needed = tmp + respos + 256;
+					allocated = (allocated * 2 > needed) ? (allocated * 2) : needed;
+					if(!cs_realloc(&result, allocated))
+					{
+						NULLFREE(tplorg);
+						return "";
+					}
 				}
 				memcpy(result + respos, pch2, tmp);
 				respos += tmp;
@@ -574,8 +642,12 @@ char *tpl_getTpl(struct templatevars *vars, const char *name)
 		{
 			if(respos + 2 >= allocated)
 			{
-				allocated = respos + 256;
-				if(!cs_realloc(&result, allocated)) { return ""; }
+				allocated = (allocated * 2 > respos + 256) ? (allocated * 2) : (respos + 256);
+				if(!cs_realloc(&result, allocated))
+				{
+					NULLFREE(tplorg);
+					return "";
+				}
 			}
 			result[respos] = tpl[0];
 			++respos;

@@ -7777,9 +7777,281 @@ static char *send_ncam_scanusb(struct templatevars * vars)
 	return tpl_getTpl(vars, "SCANUSB");
 }
 
+#define WEBIF_LOG_VIEW_MAX_BYTES (512 * 1024)
+#define WEBIF_FILE_STREAM_CHUNK  (32 * 1024)
+
+static void webif_format_filesize(uint64_t bytes, char *buf, size_t buflen)
+{
+	if(bytes >= UINT64_C(1024) * UINT64_C(1024))
+		{ snprintf(buf, buflen, "%.1f MB", (double)bytes / (1024.0 * 1024.0)); }
+	else if(bytes >= UINT64_C(1024))
+		{ snprintf(buf, buflen, "%" PRIu64 " KB", (uint64_t)((bytes + UINT64_C(1023)) / UINT64_C(1024))); }
+	else
+		{ snprintf(buf, buflen, "%" PRIu64 " B", bytes); }
+}
+
+static void webif_sanitize_buf_nuls(char *buf, size_t len)
+{
+	size_t i;
+	for(i = 0; i < len; ++i)
+	{
+		if(buf[i] == '\0')
+			{ buf[i] = ' '; }
+	}
+}
+
+static void webif_add_download_logmenu(struct templatevars *vars, const char *file_param, const char *targetfile, const char *sep, uint8_t addmode)
+{
+	if(cs_strlen(targetfile) > 0 && !strstr(targetfile, "/dev/") && file_exists(targetfile) == 1)
+	{
+		tpl_addVar(vars, TPLADD, "DOWNLOADSEP", sep ? sep : "");
+		tpl_addVar(vars, TPLADD, "DOWNLOADFILE", file_param);
+		tpl_addVar(vars, addmode, "LOGMENU", tpl_getTpl(vars, "DOWNLOADLOG"));
+	}
+}
+
+static char *webif_load_file_tail(FILE *fp, size_t max_bytes, uint64_t total_size)
+{
+	if(total_size > max_bytes)
+	{
+		if(fseeko(fp, (off_t)(total_size - max_bytes), SEEK_SET) != 0)
+			{ return NULL; }
+	}
+
+	char *buf = NULL;
+	if(!cs_malloc(&buf, max_bytes + 1))
+		{ return NULL; }
+
+	size_t used = 0;
+	while(used < max_bytes)
+	{
+		size_t n = fread(buf + used, 1, max_bytes - used, fp);
+		if(n == 0)
+			{ break; }
+		used += n;
+	}
+	webif_sanitize_buf_nuls(buf, used);
+	buf[used] = '\0';
+
+	if(total_size > max_bytes)
+	{
+		char *nl = strchr(buf, '\n');
+		if(nl != NULL && nl[1] != '\0')
+		{
+			size_t remain = used - (size_t)((nl + 1) - buf);
+			memmove(buf, nl + 1, remain + 1);
+		}
+	}
+	return buf;
+}
+
+static char *webif_load_file_filtered_tail(FILE *fp, const char *filter, size_t max_bytes, bool *truncated, uint64_t *matched_bytes)
+{
+	char *ring = NULL;
+	if(!cs_malloc(&ring, max_bytes))
+		{ return NULL; }
+
+	char line[4096];
+	size_t write_pos = 0;
+	uint64_t total_matched = 0;
+	while(fgets(line, sizeof(line), fp) != NULL)
+	{
+		if(!strstr(line, filter))
+			{ continue; }
+		size_t linelen = strlen(line);
+		total_matched += linelen;
+		if(linelen >= max_bytes)
+		{
+			memcpy(ring, line + (linelen - max_bytes), max_bytes);
+			write_pos = 0;
+		}
+		else if(write_pos + linelen <= max_bytes)
+		{
+			memcpy(ring + write_pos, line, linelen);
+			write_pos = (write_pos + linelen) % max_bytes;
+		}
+		else
+		{
+			size_t first = max_bytes - write_pos;
+			memcpy(ring + write_pos, line, first);
+			memcpy(ring, line + first, linelen - first);
+			write_pos = linelen - first;
+		}
+	}
+
+	if(matched_bytes)
+		{ *matched_bytes = total_matched; }
+
+	size_t outlen = (total_matched <= max_bytes) ? (size_t)total_matched : max_bytes;
+	char *out = NULL;
+	if(!cs_malloc(&out, outlen + 1))
+	{
+		NULLFREE(ring);
+		return NULL;
+	}
+
+	if(total_matched <= max_bytes)
+	{
+		memcpy(out, ring, outlen);
+		out[outlen] = '\0';
+	}
+	else
+	{
+		size_t tail_part = max_bytes - write_pos;
+		memcpy(out, ring + write_pos, tail_part);
+		memcpy(out + tail_part, ring, write_pos);
+		out[max_bytes] = '\0';
+		char *nl = strchr(out, '\n');
+		if(nl != NULL && nl[1] != '\0')
+		{
+			size_t remain = max_bytes - (size_t)((nl + 1) - out);
+			memmove(out, nl + 1, remain + 1);
+		}
+		if(truncated)
+			{ *truncated = true; }
+	}
+	NULLFREE(ring);
+	return out;
+}
+
+static bool webif_resolve_download_log(const char *file_param, char *targetfile, size_t targetfile_len, char *dlname, size_t dlname_len)
+{
+	const char *fallback = NULL;
+	targetfile[0] = '\0';
+	dlname[0] = '\0';
+
+	cs_writelock(__func__, &http_lock);
+	if(streq(file_param, "logfile"))
+	{
+		snprintf(targetfile, targetfile_len, "%s", ESTR(cfg.logfile));
+		fallback = "oscam.log";
+	}
+	else if(streq(file_param, "userfile"))
+	{
+		snprintf(targetfile, targetfile_len, "%s", ESTR(cfg.usrfile));
+		fallback = "oscam-user.log";
+	}
+#ifdef CS_ANTICASC
+	else if(streq(file_param, "anticasc"))
+	{
+		snprintf(targetfile, targetfile_len, "%s", ESTR(cfg.ac_logfile));
+		fallback = "oscam-anticasc.log";
+	}
+#endif
+	cs_writeunlock(__func__, &http_lock);
+
+	if(!fallback || cs_strlen(targetfile) == 0 || strstr(targetfile, "/dev/"))
+		{ return false; }
+
+	const char *base = strrchr(targetfile, '/');
+	const char *bslash = strrchr(targetfile, '\\');
+	if(bslash && (!base || bslash > base))
+		{ base = bslash; }
+	base = base ? base + 1 : targetfile;
+
+	size_t out = 0;
+	for(; *base && out + 1 < dlname_len; ++base)
+	{
+		unsigned char c = (unsigned char)*base;
+		if(isalnum(c) || c == '.' || c == '-' || c == '_')
+			{ dlname[out++] = (char)c; }
+	}
+	dlname[out] = '\0';
+	if(out == 0 || streq(dlname, ".") || streq(dlname, ".."))
+		{ snprintf(dlname, dlname_len, "%s", fallback); }
+	return true;
+}
+
+static void send_oscam_file_download(FILE *f, struct uriparams *params, char *extraheader, int8_t *keepalive)
+{
+	char targetfile[256];
+	char dlname[128];
+	const char *file_param = getParam(params, "file");
+
+	if(!webif_resolve_download_log(file_param, targetfile, sizeof(targetfile), dlname, sizeof(dlname)))
+	{
+		send_error(f, 404, "Not Found", extraheader, "Log file does not exist or cannot be downloaded.", 0);
+		return;
+	}
+
+	FILE *fp = fopen(targetfile, "rb");
+	if(!fp)
+	{
+		send_error(f, 404, "Not Found", extraheader, "Log file does not exist or cannot be opened.", 0);
+		return;
+	}
+
+	struct stat st;
+	if(fstat(fileno(fp), &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0)
+	{
+		fclose(fp);
+		send_error(f, 404, "Not Found", extraheader, "Log file is not a regular file.", 0);
+		return;
+	}
+
+	char *buf = NULL;
+	if(!cs_malloc(&buf, WEBIF_FILE_STREAM_CHUNK))
+	{
+		fclose(fp);
+		send_error500(f);
+		return;
+	}
+
+	char combined_extra[512];
+	if(extraheader && extraheader[0] != '\0')
+	{
+		snprintf(combined_extra, sizeof(combined_extra),
+			"%s\r\nContent-Disposition: attachment; filename=\"%s\"",
+			extraheader, dlname);
+	}
+	else
+	{
+		snprintf(combined_extra, sizeof(combined_extra),
+			"Content-Disposition: attachment; filename=\"%s\"",
+			dlname);
+	}
+
+	int64_t remaining = (int64_t)st.st_size;
+	send_headers(f, 200, "OK", combined_extra, "text/plain; charset=utf-8", 0, remaining, NULL, 0);
+
+	bool stream_ok = true;
+	while(remaining > 0 && !exit_oscam)
+	{
+		size_t to_read = (remaining > WEBIF_FILE_STREAM_CHUNK) ? WEBIF_FILE_STREAM_CHUNK : (size_t)remaining;
+		size_t n = fread(buf, 1, to_read, fp);
+		if(n == 0)
+		{
+			stream_ok = false;
+			break;
+		}
+		if(!webif_write_all(buf, f, n))
+		{
+			stream_ok = false;
+			break;
+		}
+		remaining -= (int64_t)n;
+	}
+	if(remaining > 0)
+		{ stream_ok = false; }
+
+#ifdef WITH_SSL
+	if(!ssl_active && fflush(f) != 0)
+		{ stream_ok = false; }
+#else
+	if(fflush(f) != 0)
+		{ stream_ok = false; }
+#endif
+
+	if(!stream_ok && keepalive)
+		{ *keepalive = 0; }
+
+	NULLFREE(buf);
+	fclose(fp);
+}
+
 static void webif_process_logfile(struct templatevars * vars, struct uriparams * params, char *targetfile, size_t targetfile_len)
 {
-	snprintf(targetfile, targetfile_len, "%s", cfg.logfile);
+	snprintf(targetfile, targetfile_len, "%s", ESTR(cfg.logfile));
 	if(strcmp(getParam(params, "clear"), "logfile") == 0 && !webif_deny_readonly(vars))
 	{
 		if(cs_strlen(targetfile) > 0)
@@ -7833,12 +8105,13 @@ static void webif_process_logfile(struct templatevars * vars, struct uriparams *
 		tpl_addVar(vars, TPLADD, "LOGMENU", tpl_getTpl(vars, "LOGMENUDISABLELOG"));
 	}
 	tpl_addVar(vars, TPLAPPEND, "LOGMENU", tpl_getTpl(vars, "CLEARLOG"));
+	webif_add_download_logmenu(vars, "logfile", targetfile, "<SPAN CLASS=\"debugt\">&nbsp;&nbsp;|&nbsp;&nbsp;</SPAN>", TPLAPPEND);
 	return;
 }
 
 static void webif_process_userfile(struct templatevars * vars, struct uriparams * params, char *targetfile, size_t targetfile_len)
 {
-	snprintf(targetfile, targetfile_len, "%s", cfg.usrfile);
+	snprintf(targetfile, targetfile_len, "%s", ESTR(cfg.usrfile));
 	if(strcmp(getParam(params, "clear"), "usrfile") == 0 && !webif_deny_readonly(vars))
 	{
 		if(cs_strlen(targetfile) > 0)
@@ -7863,6 +8136,7 @@ static void webif_process_userfile(struct templatevars * vars, struct uriparams 
 		tpl_addVar(vars, TPLADD, "LOGMENU", tpl_getTpl(vars, "LOGMENUONOFF"));
 	}
 	tpl_addVar(vars, TPLAPPEND, "LOGMENU", tpl_getTpl(vars, "CLEARUSERLOG"));
+	webif_add_download_logmenu(vars, "userfile", targetfile, "&nbsp;&nbsp;|&nbsp;&nbsp;", TPLAPPEND);
 	tpl_addVar(vars, TPLADD, "FFVAL", "all");
 	tpl_addVar(vars, TPLADD, "FILTERFORMOPTIONS", tpl_getTpl(vars, "LOGMENUFILTERFORM"));
 	struct s_auth *account;
@@ -8000,6 +8274,7 @@ static char *send_ncam_files(struct templatevars * vars, struct uriparams * para
 	char *file = getParam(params, "file");
 	char targetfile[256] = { 0 };
 	int menu_id = 0;
+	bool is_log_file = false;
 	for(entry = config_files; entry->file; entry++)
 	{
 		if(streq(file, entry->file))
@@ -8017,13 +8292,20 @@ static char *send_ncam_files(struct templatevars * vars, struct uriparams * para
 				break;
 			case FTYPE_ANTICASC:
 #ifdef CS_ANTICASC
-				if(!apicall) { snprintf(targetfile, sizeof(targetfile), "%s", ESTR(cfg.ac_logfile)); }
+				is_log_file = true;
+				if(!apicall)
+				{
+					snprintf(targetfile, sizeof(targetfile), "%s", ESTR(cfg.ac_logfile));
+					webif_add_download_logmenu(vars, "anticasc", targetfile, "", TPLADD);
+				}
 #endif
 				break;
 			case FTYPE_LOGFILE:
+				is_log_file = true;
 				if(!apicall) { webif_process_logfile(vars, params, targetfile, sizeof(targetfile)); }
 				break;
 			case FTYPE_USERFILE:
+				is_log_file = true;
 				if(!apicall) { webif_process_userfile(vars, params, targetfile, sizeof(targetfile)); }
 				break;
 			case FTYPE_GBOX:
@@ -8100,15 +8382,77 @@ static char *send_ncam_files(struct templatevars * vars, struct uriparams * para
 		if((cs_strlen(targetfile) > 0) && (file_exists(targetfile) == 1))
 		{
 			FILE *fp;
-			char buffer[256];
+			if((fp = fopen(targetfile, "rb")) == NULL) { return "0"; }
 
-			if((fp = fopen(targetfile, "r")) == NULL) { return "0"; }
-			while(fgets(buffer, sizeof(buffer), fp) != NULL)
-				if(!strcmp(getParam(params, "filter"), "all"))
-					{ tpl_addVar(vars, TPLAPPEND, "FILECONTENT", buffer); }
-				else if(strstr(buffer, getParam(params, "filter")))
-					{ tpl_addVar(vars, TPLAPPEND, "FILECONTENT", buffer); }
+			const char *filter = getParam(params, "filter");
+			bool has_filter = (filter[0] != '\0' && strcmp(filter, "all") != 0);
+			bool truncated = false;
+			uint64_t total_size = 0;
+			uint64_t matched_bytes = 0;
+			size_t view_limit = (is_log_file && !apicall) ? WEBIF_LOG_VIEW_MAX_BYTES : 0;
+			char *content = NULL;
+
+			struct stat st;
+			bool is_reg = (fstat(fileno(fp), &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0);
+			if(is_reg)
+				{ total_size = (uint64_t)st.st_size; }
+
+			if(view_limit > 0 && has_filter)
+			{
+				content = webif_load_file_filtered_tail(fp, filter, view_limit, &truncated, &matched_bytes);
+			}
+			else if(view_limit > 0 && is_reg && total_size > view_limit)
+			{
+				content = webif_load_file_tail(fp, view_limit, total_size);
+				truncated = true;
+			}
+			else
+			{
+				char buffer[4096];
+				size_t total_read = 0;
+				while(fgets(buffer, sizeof(buffer), fp) != NULL)
+				{
+					if(has_filter && !strstr(buffer, filter))
+						{ continue; }
+					if(view_limit > 0 && total_read >= view_limit)
+					{
+						truncated = true;
+						break;
+					}
+					tpl_addVar(vars, TPLAPPEND, "FILECONTENT", buffer);
+					total_read += strlen(buffer);
+				}
+			}
 			fclose(fp);
+
+			if(content)
+			{
+				tpl_addVar(vars, TPLADD, "FILECONTENT", content);
+				NULLFREE(content);
+			}
+			else if(view_limit > 0 && (has_filter || (is_reg && total_size > view_limit)))
+			{
+				tpl_addVar(vars, TPLADD, "FILECONTENT", "Error reading file (out of memory).");
+				truncated = false;
+			}
+
+			if(truncated && !apicall)
+			{
+				char sizebuf[32], msg[192];
+				if(has_filter)
+				{
+					webif_format_filesize(matched_bytes, sizebuf, sizeof(sizebuf));
+					snprintf(msg, sizeof(msg), "Showing last %u KB of matching entries (%s matched). Use Download Log for the full file.",
+						(unsigned)(WEBIF_LOG_VIEW_MAX_BYTES / 1024), sizebuf);
+				}
+				else
+				{
+					webif_format_filesize(total_size > 0 ? total_size : WEBIF_LOG_VIEW_MAX_BYTES, sizebuf, sizeof(sizebuf));
+					snprintf(msg, sizeof(msg), "Showing last %u KB of %s. Use Download Log for the full file.",
+						(unsigned)(WEBIF_LOG_VIEW_MAX_BYTES / 1024), sizebuf);
+				}
+				tpl_addMsg(vars, msg);
+			}
 		}
 		else
 		{
@@ -8121,6 +8465,8 @@ static char *send_ncam_files(struct templatevars * vars, struct uriparams * para
 	}
 
 	tpl_addVar(vars, TPLADD, "PART", file);
+	if(is_log_file && !apicall)
+		{ tpl_addVar(vars, TPLADD, "ISLOGFILE", "1"); }
 
 	if(!writable)
 	{
@@ -10120,6 +10466,10 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 		else if(pgidx == WEBIF_PAGE_JQUERY)
 		{
 			send_file(f, "JQ", subdir, modifiedheader, etagheader, extraheader);
+		}
+		else if(pgidx == WEBIF_PAGE_FILES && streq(getParam(&params, "action"), "download"))
+		{
+			send_oscam_file_download(f, &params, extraheader, keepalive);
 		}
 		else
 		{
