@@ -2515,12 +2515,22 @@ int32_t write_ecm_answer(struct s_reader *reader, ECM_REQUEST *er, int8_t rc, ui
 	}
 
 #ifdef CS_CACHEEX_AIO
-	if(rc < E_NOTFOUND && !er->localgenerated && (reader->cacheex.localgenerated_only_in || chk_lg_only(er, &reader->cacheex.lg_only_in_tab)) && !chk_srvid_localgenerated_only_exception(er))
+	if(rc < E_NOTFOUND && !er->localgenerated && !chk_srvid_localgenerated_only_exception(er))
 	{
-		cs_log_dbg(D_CACHEEX, "reader: %s !er->localgenerated - rc: E_NOTFOUND set, no stats written for reader", reader ? reader->label : "-");
-		rc = E_NOTFOUND;
-		dontsetAnswered = 1;
-		dontwriteStats = 1;
+		bool lg_only_in = reader->cacheex.localgenerated_only_in;
+		if(!lg_only_in)
+		{
+			cacheex_filter_rdlock();
+			lg_only_in = chk_lg_only(er, &reader->cacheex.lg_only_in_tab);
+			cacheex_filter_unlock();
+		}
+		if(lg_only_in)
+		{
+			cs_log_dbg(D_CACHEEX, "reader: %s !er->localgenerated - rc: E_NOTFOUND set, no stats written for reader", reader ? reader->label : "-");
+			rc = E_NOTFOUND;
+			dontsetAnswered = 1;
+			dontwriteStats = 1;
+		}
 	}
 #endif
 

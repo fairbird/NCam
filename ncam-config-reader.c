@@ -1560,10 +1560,12 @@ void reader_fixups_fn(void *var)
 #endif
 
 #ifdef CS_CACHEEX_AIO
+	cacheex_filter_wrlock();
 	caidtab2ftab_add(&rdr->cacheex.localgenerated_only_in_caidtab, &rdr->cacheex.lg_only_in_tab);
 	caidtab_clear(&rdr->cacheex.localgenerated_only_in_caidtab);
 	caidtab2ftab_add(&rdr->cacheex.localgenerated_only_caidtab, &rdr->cacheex.lg_only_tab);
 	caidtab_clear(&rdr->cacheex.localgenerated_only_caidtab);
+	cacheex_filter_unlock();
 #endif
 
 	if(is_cascading_reader(rdr) && (rdr->typ == R_CAMD35 || rdr->typ == R_CS378X))
@@ -1694,12 +1696,12 @@ static const struct config_list reader_opts[] =
 	DEF_OPT_UINT8("cacheex_lg_only_remote_settings", OFS(cacheex.lg_only_remote_settings), 1),
 	DEF_OPT_UINT8("cacheex_localgenerated_only"   , OFS(cacheex.localgenerated_only),     0),
 	DEF_OPT_FUNC("cacheex_localgenerated_only_caid", OFS(cacheex.localgenerated_only_caidtab), check_caidtab_fn),
-	DEF_OPT_FUNC_X("cacheex_lg_only_tab"          , OFS(cacheex.lg_only_tab),             ftab_fn, FTAB_ACCOUNT),
+	DEF_OPT_FUNC("cacheex_lg_only_tab"            , OFS(cacheex.lg_only_tab),             cacheex_ftab_fn),
 	DEF_OPT_UINT8("cacheex_lg_only_in_aio_only"   , OFS(cacheex.lg_only_in_aio_only),     0),
 	DEF_OPT_UINT8("cacheex_localgenerated_only_in", OFS(cacheex.localgenerated_only_in),  0),
 	DEF_OPT_FUNC("cacheex_localgenerated_only_in_caid", OFS(cacheex.localgenerated_only_in_caidtab), check_caidtab_fn),
-	DEF_OPT_FUNC_X("cacheex_lg_only_in_tab"       , OFS(cacheex.lg_only_in_tab),          ftab_fn, FTAB_ACCOUNT),
-	DEF_OPT_FUNC("cacheex_nopushafter"            , OFS(cacheex.cacheex_nopushafter_tab), caidvaluetab_fn),
+	DEF_OPT_FUNC("cacheex_lg_only_in_tab"         , OFS(cacheex.lg_only_in_tab),          cacheex_ftab_fn),
+	DEF_OPT_FUNC("cacheex_nopushafter"            , OFS(cacheex.cacheex_nopushafter_tab), cacheex_caidvaluetab_fn),
 #endif
 #endif
 	DEF_OPT_FUNC("caid"                           , OFS(ctab),                            reader_caid_fn),
@@ -2115,6 +2117,7 @@ void free_reader(struct s_reader *rdr)
 
 	caidtab_clear(&rdr->ctab);
 #ifdef CS_CACHEEX
+	cacheex_filter_wrlock();
 	cecspvaluetab_clear(&rdr->cacheex.filter_caidtab);
 #ifdef CS_CACHEEX_AIO
 	caidtab_clear(&rdr->cacheex.localgenerated_only_caidtab);
@@ -2123,6 +2126,7 @@ void free_reader(struct s_reader *rdr)
 	ftab_clear(&rdr->cacheex.lg_only_in_tab);
 	caidvaluetab_clear(&rdr->cacheex.cacheex_nopushafter_tab);
 #endif
+	cacheex_filter_unlock();
 #endif
 	lb_destroy_stats(rdr);
 

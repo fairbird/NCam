@@ -383,13 +383,19 @@ struct ecm_request_t *check_cache(ECM_REQUEST *er, struct s_client *cl)
 #ifdef CS_CACHEEX_AIO
 		// client
 		if( cl && cl->account && !cw->localgenerated
-			&& !(chk_srvid_localgenerated_only_exception(er)) // service-based exception
-			&& (cl->account->cacheex.localgenerated_only
-				|| (chk_lg_only(er, &cl->account->cacheex.lg_only_tab))
-				) // only lg-flagged CWs
-		)
+			&& !(chk_srvid_localgenerated_only_exception(er))) // service-based exception
 		{
-			goto out_err;
+			bool lg_only = cl->account->cacheex.localgenerated_only;
+			if(!lg_only)
+			{
+				cacheex_filter_rdlock();
+				lg_only = chk_lg_only(er, &cl->account->cacheex.lg_only_tab);
+				cacheex_filter_unlock();
+			}
+			if(lg_only) // only lg-flagged CWs
+			{
+				goto out_err;
+			}
 		}
 #endif
 #endif
@@ -422,7 +428,10 @@ out_err:
 #ifdef CS_CACHEEX_AIO
 uint16_t get_cacheex_nopushafter(ECM_REQUEST *er)
 {
-	return caidvaluetab_get_value(&cfg.cacheex_nopushafter_tab, er->caid, 0);
+	cacheex_filter_rdlock();
+	uint16_t val = caidvaluetab_get_value(&cfg.cacheex_nopushafter_tab, er->caid, 0);
+	cacheex_filter_unlock();
+	return val;
 }
 #endif
 
@@ -838,25 +847,34 @@ void add_cache(ECM_REQUEST *er)
 
 #ifdef CS_CACHEEX_AIO
 	// dont push not flagged CWs - global
-	if(!er->localgenerated &&
-		(
-			!chk_srvid_localgenerated_only_exception(er)
-			&& (cfg.cacheex_localgenerated_only || chk_lg_only(er, &cfg.cacheex_lg_only_tab))
-		)	)
+	if(!er->localgenerated && !chk_srvid_localgenerated_only_exception(er))
 	{
-		cs_log_dbg(D_CACHEEX, "cacheex: push denied, cacheex_localgenerated_only->global");
-		SAFE_RWLOCK_UNLOCK(&cache_lock);
-		return;
+		bool lg_only = cfg.cacheex_localgenerated_only;
+		if(!lg_only)
+		{
+			cacheex_filter_rdlock();
+			lg_only = chk_lg_only(er, &cfg.cacheex_lg_only_tab);
+			cacheex_filter_unlock();
+		}
+		if(lg_only)
+		{
+			cs_log_dbg(D_CACHEEX, "cacheex: push denied, cacheex_localgenerated_only->global");
+			SAFE_RWLOCK_UNLOCK(&cache_lock);
+			return;
+		}
 	}
 
 	// dont push CW if time for caid > x  && from local reader | proxy
-	if(er->rc < 3 && er->ecm_time && get_cacheex_nopushafter(er) != 0 &&(get_cacheex_nopushafter(er) < er->ecm_time ))
+	if(er->rc < 3 && er->ecm_time)
 	{
-		cs_log_dbg(D_CACHEEX, "cacheex: push denied, cacheex_nopushafter %04X:%u < %i, reader: %s", er->caid, get_cacheex_nopushafter(er), er->ecm_time, er->selected_reader ? er->selected_reader->label : username(er->cacheex_src));
-		SAFE_RWLOCK_UNLOCK(&cache_lock);
-		return;
+		uint16_t npa = get_cacheex_nopushafter(er);
+		if(npa != 0 && npa < er->ecm_time)
+		{
+			cs_log_dbg(D_CACHEEX, "cacheex: push denied, cacheex_nopushafter %04X:%u < %i, reader: %s", er->caid, npa, er->ecm_time, er->selected_reader ? er->selected_reader->label : username(er->cacheex_src));
+			SAFE_RWLOCK_UNLOCK(&cache_lock);
+			return;
+		}
 	}
-
 	// no cacheex-push on diff-cw's if no localgenerated flag exist
 	if(cfg.cacheex_dropdiffs && (count_hash_table(&result->ht_cw) > 1) && !er->localgenerated)
 	{

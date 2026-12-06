@@ -157,7 +157,10 @@ static int32_t csp_recv(struct s_client *client, uint8_t *buf, int32_t l)
 
 			er->rc = E_FOUND;
 
-			if(chk_csp_ctab(er, &cfg.csp.filter_caidtab))
+			cacheex_filter_rdlock();
+			int32_t filter_ok = chk_csp_ctab(er, &cfg.csp.filter_caidtab);
+			cacheex_filter_unlock();
+			if(filter_ok)
 			{
 				memcpy(er->cw, buf + 13, sizeof(er->cw));
 				uint8_t orgname[32] = {0};
@@ -185,7 +188,10 @@ static int32_t csp_recv(struct s_client *client, uint8_t *buf, int32_t l)
 
 			er->rc = E_UNHANDLED;
 
-			if(chk_csp_ctab(er, &cfg.csp.filter_caidtab) && cfg.csp.allow_request)
+			cacheex_filter_rdlock();
+			int32_t filter_ok = chk_csp_ctab(er, &cfg.csp.filter_caidtab) && cfg.csp.allow_request;
+			cacheex_filter_unlock();
+			if(filter_ok)
 			{
 				cs_log_dump_dbg(D_TRACE, buf, l, "received ecm request from csp onid=%04X caid=%04X srvid=%04X hash=%08X (tag: %02X)", er->onid, er->caid, er->srvid, er->csp_hash, commandTag);
 				cacheex_add_to_cache_from_csp(client, er);

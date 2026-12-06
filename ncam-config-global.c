@@ -236,19 +236,73 @@ void cacheex_valuetab_fn(const char *token, char *value, void *setting, FILE *f)
 	CECSPVALUETAB *cacheex_value_table = setting;
 	if(value)
 	{
+		cacheex_filter_wrlock();
 		if(cs_strlen(value) == 0)
 			{ clear_cacheextab(cacheex_value_table); }
 		else
 			{ chk_cacheex_valuetab(value, cacheex_value_table); }
+		cacheex_filter_unlock();
 		return;
 	}
-	if(cacheex_value_table->cevnum || cfg.http_full_cfg)
+	cacheex_filter_rdlock();
+	bool should_write = (cacheex_value_table->cevnum || cfg.http_full_cfg);
+	if(should_write)
+		{ value = mk_t_cacheex_hitvaluetab(cacheex_value_table); }
+	cacheex_filter_unlock();
+	if(should_write)
 	{
-		value = mk_t_cacheex_valuetab(cacheex_value_table);
 		fprintf_conf(f, token, "%s\n", value);
 		free_mk_t(value);
 	}
 }
+
+#ifdef CS_CACHEEX_AIO
+void cacheex_ftab_fn(const char *token, char *value, void *setting, FILE *f)
+{
+	FTAB *ftab = setting;
+	if(value)
+	{
+		cacheex_filter_wrlock();
+		if(cs_strlen(value))
+			{ chk_ftab(value, ftab); }
+		else
+			{ ftab_clear(ftab); }
+		cacheex_filter_unlock();
+		return;
+	}
+	cacheex_filter_rdlock();
+	value = mk_t_ftab(ftab);
+	cacheex_filter_unlock();
+	if(cs_strlen(value) > 0 || cfg.http_full_cfg)
+		{ fprintf_conf(f, token, "%s\n", value); }
+	free_mk_t(value);
+}
+
+void cacheex_caidvaluetab_fn(const char *token, char *value, void *setting, FILE *f)
+{
+	CAIDVALUETAB *caid_value_table = setting;
+	if(value)
+	{
+		cacheex_filter_wrlock();
+		if(cs_strlen(value))
+			{ chk_caidvaluetab(value, caid_value_table); }
+		else
+			{ caidvaluetab_clear(caid_value_table); }
+		cacheex_filter_unlock();
+		return;
+	}
+	cacheex_filter_rdlock();
+	bool should_write = (caid_value_table->cvnum || cfg.http_full_cfg);
+	if(should_write)
+		{ value = mk_t_caidvaluetab(caid_value_table); }
+	cacheex_filter_unlock();
+	if(should_write)
+	{
+		fprintf_conf(f, token, "%s\n", value);
+		free_mk_t(value);
+	}
+}
+#endif
 
 void cacheex_cwcheck_tab_fn(const char *token, char *value, void *setting, FILE *f)
 {
@@ -684,16 +738,19 @@ void cache_fixups_fn(void *UNUSED(var))
 #endif
 #ifdef CS_CACHEEX_AIO
 	// lgo-ctab -> lgo-ftab port
+	cacheex_filter_wrlock();
 	caidtab2ftab_add(&cfg.cacheex_localgenerated_only_in_caidtab, &cfg.cacheex_lg_only_in_tab);
 	caidtab_clear(&cfg.cacheex_localgenerated_only_in_caidtab);
 	caidtab2ftab_add(&cfg.cacheex_localgenerated_only_caidtab, &cfg.cacheex_lg_only_tab);
 	caidtab_clear(&cfg.cacheex_localgenerated_only_caidtab);
+	cacheex_filter_unlock();
 #endif
 }
 
 static bool cache_should_save_fn(void *UNUSED(var))
 {
-	return cfg.delay > CS_DELAY || cfg.max_cache_time != DEFAULT_MAX_CACHE_TIME
+	cacheex_filter_rdlock();
+	bool should_save = cfg.delay > CS_DELAY || cfg.max_cache_time != DEFAULT_MAX_CACHE_TIME
 #ifdef CS_CACHEEX
 #ifdef CS_CACHEEX_AIO
 			|| cfg.cw_cache_size > 0 || cfg.cw_cache_memory > 0 || cfg.cw_cache_settings.cwchecknum || cfg.ecm_cache_size > 0
@@ -713,6 +770,8 @@ static bool cache_should_save_fn(void *UNUSED(var))
 			|| cfg.cwcycle_dropold != 1 || cfg.cwcycle_sensitive != 4 || cfg.cwcycle_allowbadfromffb > 0 || cfg.cwcycle_usecwcfromce > 0
 #endif
 			;
+	cacheex_filter_unlock();
+	return should_save;
 }
 
 static const struct config_list cache_opts[] =
@@ -740,11 +799,11 @@ static const struct config_list cache_opts[] =
 	DEF_OPT_UINT8("cacheex_lg_only_remote_settings", OFS(cacheex_lg_only_remote_settings), 1),
 	DEF_OPT_UINT8("cacheex_localgenerated_only", OFS(cacheex_localgenerated_only), 0),
 	DEF_OPT_FUNC("cacheex_localgenerated_only_caid", OFS(cacheex_localgenerated_only_caidtab), check_caidtab_fn),
-	DEF_OPT_FUNC_X("cacheex_lg_only_tab"   , OFS(cacheex_lg_only_tab)   , ftab_fn, FTAB_ACCOUNT),
+	DEF_OPT_FUNC("cacheex_lg_only_tab"                , OFS(cacheex_lg_only_tab)                   , cacheex_ftab_fn),
 	DEF_OPT_UINT8("cacheex_lg_only_in_aio_only", OFS(cacheex_lg_only_in_aio_only), 0),
 	DEF_OPT_UINT8("cacheex_localgenerated_only_in", OFS(cacheex_localgenerated_only_in), 0),
 	DEF_OPT_FUNC("cacheex_localgenerated_only_in_caid", OFS(cacheex_localgenerated_only_in_caidtab), check_caidtab_fn),
-	DEF_OPT_FUNC_X("cacheex_lg_only_in_tab", OFS(cacheex_lg_only_in_tab), ftab_fn, FTAB_ACCOUNT),
+	DEF_OPT_FUNC("cacheex_lg_only_in_tab"             , OFS(cacheex_lg_only_in_tab)                , cacheex_ftab_fn),
 	DEF_OPT_FUNC("cacheex_ecm_filter"     , OFS(cacheex_filter_caidtab) , cacheex_hitvaluetab_fn),
 	DEF_OPT_FUNC("cacheex_ecm_filter_aio" , OFS(cacheex_filter_caidtab_aio) , cacheex_hitvaluetab_fn),
 #endif
@@ -757,7 +816,7 @@ static const struct config_list cache_opts[] =
 	DEF_OPT_UINT8("wait_until_ctimeout"   , OFS(wait_until_ctimeout)    , 0),
 	DEF_OPT_UINT8("csp_block_fakecws"     , OFS(csp.block_fakecws)      , 0),
 #ifdef CS_CACHEEX_AIO
-	DEF_OPT_FUNC("cacheex_nopushafter"    , OFS(cacheex_nopushafter_tab), caidvaluetab_fn),
+	DEF_OPT_FUNC("cacheex_nopushafter"    , OFS(cacheex_nopushafter_tab) , cacheex_caidvaluetab_fn),
 	DEF_OPT_UINT8("waittime_block_start"  , OFS(waittime_block_start)   , 0),
 	DEF_OPT_INT32("waittime_block_time"   , OFS(waittime_block_time)    , 0),
 #endif
@@ -1457,6 +1516,7 @@ void config_free(void)
 #endif
 	caidvaluetab_clear(&cfg.cacheex_mode1_delay_tab);
 #ifdef CS_CACHEEX_AIO
+	cacheex_filter_wrlock();
 	caidvaluetab_clear(&cfg.cacheex_nopushafter_tab);
 	caidtab_clear(&cfg.cacheex_localgenerated_only_caidtab);
 	caidtab_clear(&cfg.cacheex_localgenerated_only_in_caidtab);
@@ -1464,6 +1524,7 @@ void config_free(void)
 	ftab_clear(&cfg.cacheex_lg_only_in_tab);
 	cecspvaluetab_clear(&cfg.cacheex_filter_caidtab);
 	cecspvaluetab_clear(&cfg.cacheex_filter_caidtab_aio);
+	cacheex_filter_unlock();
 #endif
 	cecspvaluetab_clear(&cfg.cacheex_wait_timetab);
 #endif

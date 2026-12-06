@@ -29,6 +29,23 @@ extern uint8_t camd35_node_id[8];
 
 uint8_t cacheex_peer_id[8];
 
+static pthread_rwlock_t cacheex_filter_lock = PTHREAD_RWLOCK_INITIALIZER;
+
+void cacheex_filter_rdlock(void)
+{
+	SAFE_RWLOCK_RDLOCK(&cacheex_filter_lock);
+}
+
+void cacheex_filter_wrlock(void)
+{
+	SAFE_RWLOCK_WRLOCK(&cacheex_filter_lock);
+}
+
+void cacheex_filter_unlock(void)
+{
+	SAFE_RWLOCK_UNLOCK(&cacheex_filter_lock);
+}
+
 extern CS_MUTEX_LOCK ecm_pushed_deleted_lock;
 extern struct ecm_request_t	*ecm_pushed_deleted;
 extern CS_MUTEX_LOCK ecmcache_lock;
@@ -651,7 +668,11 @@ void cacheex_cache_push(ECM_REQUEST *er)
 						&& chk_ctab(er->caid, &cl->ctab)                                        // Caid-check
 						&& (!checkECMD5(er) || chk_ident_filter(er->caid, er->prid, &cl->ftab)) // Ident-check (not for csp: prid=0 always!)
 						&& chk_srvid(cl, er)                                                    // Service-check
-						&& chk_csp_ctab(er, &cl->account->cacheex.filter_caidtab)               // cacheex_ecm_filter
+				)
+				{
+					bool filter_ok;
+					cacheex_filter_rdlock();
+					filter_ok = chk_csp_ctab(er, &cl->account->cacheex.filter_caidtab)              // cacheex_ecm_filter
 #ifdef CS_CACHEEX_AIO
 						&& (er->localgenerated 													//  lg-flag-check
 						|| chk_srvid_localgenerated_only_exception(er)	 						//		lg-only-service-exception
@@ -666,9 +687,12 @@ void cacheex_cache_push(ECM_REQUEST *er)
 						&& (chk_cwcheck(er, cl->account->cacheex.cw_check_for_push))			// check cw_check-counter if enabled
 						&& chk_nopushafter(er->caid, &cl->account->cacheex.cacheex_nopushafter_tab, er->ecm_time) // no push after check
 #endif
-				)
-				{
-					cacheex_cache_push_to_client(cl, er);
+					;
+					cacheex_filter_unlock();
+					if(filter_ok)
+					{
+						cacheex_cache_push_to_client(cl, er);
+					}
 				}
 			}
 		}
@@ -697,7 +721,11 @@ void cacheex_cache_push(ECM_REQUEST *er)
 					&& chk_ctab(er->caid, &rdr->ctab)                                        // Caid-check
 					&& (!checkECMD5(er) || chk_ident_filter(er->caid, er->prid, &rdr->ftab)) // Ident-check (not for csp: prid=0 always!)
 					&& chk_srvid(cl, er)                                                     // Service-check
-					&& chk_csp_ctab(er, &rdr->cacheex.filter_caidtab)                        // cacheex_ecm_filter
+			)
+			{
+				bool filter_ok;
+				cacheex_filter_rdlock();
+				filter_ok = chk_csp_ctab(er, &rdr->cacheex.filter_caidtab)                           // cacheex_ecm_filter
 #ifdef CS_CACHEEX_AIO
 					&& (er->localgenerated 													//  lg-only-check
 						|| chk_srvid_localgenerated_only_exception(er)	 					//		service-exception
@@ -710,11 +738,14 @@ void cacheex_cache_push(ECM_REQUEST *er)
 						)
 					)
 					&& (chk_cwcheck(er, rdr->cacheex.cw_check_for_push))                     // check cw_check-counter if enabled
-					&& chk_nopushafter(er->caid, &rdr->cacheex.cacheex_nopushafter_tab, er->ecm_time)
+					&& chk_nopushafter(er->caid, &rdr->cacheex.cacheex_nopushafter_tab, er->ecm_time) // no push after check
 #endif
-			) // no push after check
-			{
-				cacheex_cache_push_to_client(cl, er);
+				;
+				cacheex_filter_unlock();
+				if(filter_ok)
+				{
+					cacheex_cache_push_to_client(cl, er);
+				}
 			}
 		}
 	}
