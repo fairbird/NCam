@@ -55,7 +55,11 @@ static int32_t __camd35_send(struct s_client *cl, uint8_t *buf, int32_t buflen, 
 	{
 		buflen = (buf[0] == 0) ? (((buf[21] & 0x0F) << 8) | buf[22]) + 3 : buf[1];
 	}
-	l = 20 + (((buf[0] == 3) || (buf[0] == 4)) ? 0x34 : 0) + buflen;
+	l = 20 + (((buf[0] == 3) || (buf[0] == 4)
+#ifdef CS_CACHEEX_AIO
+		|| (buf[0] == 0x54)
+#endif
+	) ? 0x34 : 0) + buflen;
 
 	memcpy(rbuf, cl->ucrc, 4);
 	memcpy(sbuf, buf, l);
@@ -316,7 +320,11 @@ static int32_t camd35_recv(struct s_client *client, uint8_t *buf, int32_t l)
 								"WARNING: packet size has wrong decryption boundary");
 				}
 
-				n = (buf[0] == 3) ? 0x34 : 0;
+				n = ((buf[0] == 3)
+#ifdef CS_CACHEEX_AIO
+					|| (buf[0] == 0x54)
+#endif
+				) ? 0x34 : 0;
 
 				// Fix for ECM request size > 255 (use ecm length field)
 				if(buf[0] == 0)
@@ -798,6 +806,13 @@ int32_t camd35_tcp_connect(struct s_client *cl)
 		cl->reader->last_g = time(NULL); // reset last receive
 		cl->last = time(NULL); // reset last client action
 		cl->pfd = cl->udp_fd = handle;
+#ifdef CS_CACHEEX_AIO
+		if(!cl->c35_extmode)
+		{
+			cl->c35_extmode = 1;
+			camd35_send_extmode(cl, false);
+		}
+#endif
 	}
 
 	if(!cl->udp_fd) // Check if client has no handle -> error
@@ -920,8 +935,7 @@ static int32_t camd35_client_init(struct s_client *cl)
 #ifdef CS_CACHEEX_AIO
 	if(!cl->c35_extmode)
 	{
-		camd35_send_extmode(cl, false);
-		cl->c35_extmode = 1;
+		camd35_tcp_connect(cl);
 	}
 #endif
 
@@ -1210,7 +1224,7 @@ static int32_t camd35_recv_chk(struct s_client *client, uint8_t *dcw, int32_t *r
 	// keeping this for backward compatibility
 	if((buf[0] != 1) && (buf[0] != 0x44) && (buf[0] != 0x08)
 #ifdef CS_CACHEEX_AIO
-			 && (buf[0] != 0x51)
+			 && (buf[0] != 0x51) && (buf[0] != 0x54)
 #endif
 	)
 	{

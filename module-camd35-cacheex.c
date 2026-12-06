@@ -1459,9 +1459,15 @@ static void camd35_cacheex_push_in(struct s_client *cl, uint8_t *buf, int32_t bu
 	{
 		bool filter_mismatch;
 		cacheex_filter_rdlock();
-		filter_mismatch = (cl->reader->cacheex.filter_caidtab.cevnum > 0 && !chk_csp_ctab(er, &cl->reader->cacheex.filter_caidtab)) // reader cacheex_ecm_filter not matching if set
-				|| 	(cl->reader->cacheex.filter_caidtab.cevnum == 0 && (cl->reader->cacheex.feature_bitfield & 4) && cfg.cacheex_filter_caidtab_aio.cevnum > 0 && !chk_csp_ctab(er, &cfg.cacheex_filter_caidtab_aio)) // global cacheex_ecm_filter_aio not matching if set
-			|| (cl->reader->cacheex.filter_caidtab.cevnum == 0 && cfg.cacheex_filter_caidtab_aio.cevnum == 0 && cfg.cacheex_filter_caidtab.cevnum > 0 && !chk_csp_ctab(er, &cfg.cacheex_filter_caidtab)); // global cacheex_ecm_filter not matching if set
+		CECSPVALUETAB *filter = &cl->reader->cacheex.filter_caidtab;
+		if(filter->cevnum == 0)
+		{
+			if((cl->reader->cacheex.feature_bitfield & 4) && cfg.cacheex_filter_caidtab_aio.cevnum > 0)
+				{ filter = &cfg.cacheex_filter_caidtab_aio; }
+			else
+				{ filter = &cfg.cacheex_filter_caidtab; }
+		}
+		filter_mismatch = (filter->cevnum > 0 && !chk_csp_ctab(er, filter));
 		cacheex_filter_unlock();
 		if(filter_mismatch)
 		{
@@ -1478,9 +1484,15 @@ static void camd35_cacheex_push_in(struct s_client *cl, uint8_t *buf, int32_t bu
 	{
 		bool filter_mismatch;
 		cacheex_filter_rdlock();
-		filter_mismatch = (cl->account->cacheex.filter_caidtab.cevnum > 0 && !chk_csp_ctab(er, &cl->account->cacheex.filter_caidtab)) // account cacheex_ecm_filter not matching if set
-				|| 	(cl->account->cacheex.filter_caidtab.cevnum == 0 && (cl->account->cacheex.feature_bitfield & 4) && cfg.cacheex_filter_caidtab_aio.cevnum > 0 && !chk_csp_ctab(er, &cfg.cacheex_filter_caidtab_aio)) // global cacheex_ecm_filter_aio not matching if set
-				|| (cl->account->cacheex.filter_caidtab.cevnum == 0 && cfg.cacheex_filter_caidtab_aio.cevnum == 0 && cfg.cacheex_filter_caidtab.cevnum > 0 && !chk_csp_ctab(er, &cfg.cacheex_filter_caidtab)); // global cacheex_ecm_filter not matching if set
+		CECSPVALUETAB *filter = &cl->account->cacheex.filter_caidtab;
+		if(filter->cevnum == 0)
+		{
+			if((cl->account->cacheex.feature_bitfield & 4) && cfg.cacheex_filter_caidtab_aio.cevnum > 0)
+				{ filter = &cfg.cacheex_filter_caidtab_aio; }
+			else
+				{ filter = &cfg.cacheex_filter_caidtab; }
+		}
+		filter_mismatch = (filter->cevnum > 0 && !chk_csp_ctab(er, filter));
 		cacheex_filter_unlock();
 		if(filter_mismatch)
 		{
@@ -1659,7 +1671,12 @@ static void camd35_cacheex_push_in(struct s_client *cl, uint8_t *buf, int32_t bu
 
 void camd35_cacheex_recv_ce1_cwc_info(struct s_client *cl, uint8_t *buf, int32_t idx)
 {
-	if(!(buf[0] == 0x01 && buf[18] < 0xFF && buf[18] > 0x00)) // cwc info ; normal camd3 ecms send 0xFF but we need no cycletime of 255 ;)
+	bool is_cw_resp = (buf[0] == 0x01
+#ifdef CS_CACHEEX_AIO
+		|| buf[0] == 0x51 || buf[0] == 0x54
+#endif
+	);
+	if(!(is_cw_resp && buf[18] < 0xFF && buf[18] > 0x00)) // cwc info ; normal camd3 ecms send 0xFF but we need no cycletime of 255 ;)
 		return;
 
 	ECM_REQUEST *er = NULL;

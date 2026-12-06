@@ -1099,7 +1099,11 @@ void network_tcp_connection_close(struct s_reader *reader, char *reason)
 	// so we need to reset them aswell
 	if(reader->typ == R_NEWCAMD)
 		{ cl->ncd_msgid = 0; }
-
+#ifdef CS_CACHEEX_AIO
+#if defined(MODULE_CAMD35) || defined(MODULE_CAMD35_TCP)
+	cl->c35_extmode = 0;
+#endif
+#endif
 	if(reader->typ == R_CCCAM && reader->from_cccam_cfg && cfg.cccam_cfg_reconnect_attempts > 0)
 	{
 		if(cfg.cccam_cfg_reconnect_attempts <= reader->reconnect_attempts)
