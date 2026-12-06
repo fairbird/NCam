@@ -283,20 +283,16 @@ void camd35_cacheex_feature_trigger_in(struct s_client *cl, uint8_t *buf, int32_
 
 			for(j = 0; j < filter_count; j++)
 			{
-				uint16_t caid = 0, value = 0;
-				CAIDVALUETAB_DATA d;
-				memset(&d, 0, sizeof(d));
-
-				caid = b2i(2, buf + i);
-				if(caid == 0xFFFF) caid = -1;
+				uint16_t caid = b2i(2, buf + i);
 				i += 2;
 
-				value = b2i(2, buf + i);
-				if(value == 0xFFFF) value = -1;
+				uint16_t value = b2i(2, buf + i);
 				i += 2;
 
-				if(caid > 0)
+				if(caid && caid != 0xFFFF && value != 0xFFFF)
 				{
+					CAIDVALUETAB_DATA d;
+					memset(&d, 0, sizeof(d));
 					d.caid = caid;
 					d.value = value;
 					caidvaluetab_add(ctab, &d);
@@ -306,19 +302,19 @@ void camd35_cacheex_feature_trigger_in(struct s_client *cl, uint8_t *buf, int32_
 			break;
 		// max hop
 		case 16:
-			if(i + 6 > end)
+			if(i + 6 > end || buf[24] > INT8_MAX || buf[25] > INT8_MAX)
 			{
 				return;
 			}
 			if(cl->typ == 'c' && (cl->account->cacheex.mode == 2 || cl->account->cacheex.mode == 1) && cl->account->cacheex.allow_maxhop)
 			{
-				cl->account->cacheex.maxhop = buf[24];
-				cl->account->cacheex.maxhop_lg = buf[25];
+				cl->account->cacheex.maxhop = (int8_t)buf[24];
+				cl->account->cacheex.maxhop_lg = (int8_t)buf[25];
 			}
 			else if(cl->typ == 'p' && cl->reader->cacheex.mode == 3 && cl->reader->cacheex.allow_maxhop)
 			{
-				cl->reader->cacheex.maxhop = buf[24];
-				cl->reader->cacheex.maxhop_lg = buf[25];
+				cl->reader->cacheex.maxhop = (int8_t)buf[24];
+				cl->reader->cacheex.maxhop_lg = (int8_t)buf[25];
 			}
 			break;
 		// aio-version
@@ -763,27 +759,27 @@ void camd35_cacheex_feature_trigger(struct s_client *cl, int32_t feature, uint8_
 			// set payload
 			if(mode == 2)
 			{
-				if(cl->reader->cacheex.maxhop)
-					payload[i] = cl->reader->cacheex.maxhop;
+				if(cl->reader->cacheex.maxhop > 0)
+					payload[i] = (uint8_t)cl->reader->cacheex.maxhop;
 				else
 					payload[i] = 0;
 				i += 1;
 
-				if(cl->reader->cacheex.maxhop_lg)
-					payload[i] = cl->reader->cacheex.maxhop_lg;
+				if(cl->reader->cacheex.maxhop_lg > 0)
+					payload[i] = (uint8_t)cl->reader->cacheex.maxhop_lg;
 				else
 					payload[i] = 0;
 			}
 			else if(mode == 3)
 			{
-				if(cl->account->cacheex.maxhop)
-					payload[i] = cl->account->cacheex.maxhop;
+				if(cl->account->cacheex.maxhop > 0)
+					payload[i] = (uint8_t)cl->account->cacheex.maxhop;
 				else
 					payload[i] = 0;
 				i += 1;
 
-				if(cl->account->cacheex.maxhop_lg)
-					payload[i] = cl->account->cacheex.maxhop_lg;
+				if(cl->account->cacheex.maxhop_lg > 0)
+					payload[i] = (uint8_t)cl->account->cacheex.maxhop_lg;
 				else
 					payload[i] = 0;
 			}
