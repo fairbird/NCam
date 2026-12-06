@@ -1276,8 +1276,13 @@ function updateStatuspage(data) {
 
 			if (!is_nopoll('statuscol9')) {
 				if (data.ncam.piconenabled == "1" && item.protoicon) {
-					$(uid + " > td.statuscol9").append('<img class="protoicon" title="Protocol ' + item.protocol + ' ' + 
-						item.protocolext + '" alt="IC_' + item.protoicon + '" src="image?i=IC_' + item.protoicon + '"></img>');
+					$(uid + " > td.statuscol9").append($('<img>', {
+						'class': 'protoicon',
+						'title': 'Protocol ' + item.protocol + ' ' + item.protocolext,
+						'alt': 'IC_' + item.protoicon,
+						'src': 'image?i=IC_' + item.protoicon
+					}));
+
 				} else {
 					$(uid + " > td.statuscol9").attr('title', item.protocolext).text(item.protocol);
 				}
@@ -1290,8 +1295,12 @@ function updateStatuspage(data) {
 		if ($(uid + " > td.statuscol4").text().match('anonymous')) {
 			if (!is_nopoll('statuscol9')) {
 				if (data.ncam.piconenabled == "1" && item.protoicon) {
-					$(uid + " > td.statuscol9").html('<img class="protoicon" title="Protocol ' + item.protocol + ' ' + 
-						item.protocolext + '" alt="IC_' + item.protoicon + '" src="image?i=IC_' + item.protoicon + '"></img>');
+					$(uid + " > td.statuscol9").empty().append($('<img>', {
+						'class': 'protoicon',
+						'title': 'Protocol ' + item.protocol + ' ' + item.protocolext,
+						'alt': 'IC_' + item.protoicon,
+						'src': 'image?i=IC_' + item.protoicon
+					}));
 				} else {
 					$(uid + " > td.statuscol9").attr('title', item.protocolext).text(item.protocol);
 				}

@@ -2636,7 +2636,7 @@ struct s_config
 #ifdef CS_CACHEEX_AIO
 	CAIDVALUETAB   cacheex_nopushafter_tab;
 	uint8_t     waittime_block_start;
-	uint16_t    waittime_block_time;
+	int32_t     waittime_block_time;
 #endif
 	CECSP       csp; //CSP Settings
 	uint8_t     cacheex_enable_stats;   //enable stats

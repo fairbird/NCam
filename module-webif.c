@@ -2013,6 +2013,13 @@ static void clear_all_rdr_stats(void)
 	}
 }
 
+#ifdef CS_CACHEEX_AIO
+static inline const char *webif_encode_value(struct templatevars *vars, const char *val, int32_t apicall)
+{
+	return (apicall == 2) ? json_encode(vars, val) : xml_encode(vars, val);
+}
+#endif
+
 static char *send_ncam_reader(struct templatevars *vars, struct uriparams *params, int32_t apicall)
 {
 	struct s_reader *rdr;
@@ -2213,7 +2220,7 @@ static char *send_ncam_reader(struct templatevars *vars, struct uriparams *param
 			if(rdr->cacheex.feature_bitfield)
 			{
 				if(rdr->cacheex.feature_bitfield & 32)
-					tpl_addVar(vars, TPLADD, "CLIENTPROTOTITLE", rdr->cacheex.aio_version);
+					tpl_addVar(vars, TPLADD, "CLIENTPROTOTITLE", webif_encode_value(vars, rdr->cacheex.aio_version, apicall));
 				else if(cl->reader->cacheex.feature_bitfield)
 					tpl_addVar(vars, TPLADD, "CLIENTPROTOTITLE", "[cx-aio < 9.2.3]");
 				else
@@ -4427,22 +4434,28 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 				{
 					if(cl->reader->cacheex.feature_bitfield & 32)
 					{
-						tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "%s [cx-aio %s]", (cc->extended_mode ? cc->remote_ncam : ""), cl->reader->cacheex.aio_version);
+						tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "%s [cx-aio %s]",
+							(cc->extended_mode ? webif_encode_value(vars, cc->remote_ncam, apicall) : ""),
+							webif_encode_value(vars, cl->reader->cacheex.aio_version, apicall));
 					}
 					else if(cl->reader->cacheex.feature_bitfield)
 					{
-						tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "%s [cx-aio < 9.2.3]", (cc->extended_mode ? cc->remote_ncam : ""));
+						tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "%s [cx-aio < 9.2.3]",
+							(cc->extended_mode ? webif_encode_value(vars, cc->remote_ncam, apicall) : ""));
 					}
 				}
 				else if(cl->account && cl->account->cacheex.feature_bitfield)
 				{
 					if(cl->account->cacheex.feature_bitfield & 32)
 					{
-						tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "%s [cx-aio %s]", (cc->extended_mode ? cc->remote_ncam : ""), cl->account->cacheex.aio_version);
+						tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "%s [cx-aio %s]",
+							(cc->extended_mode ? webif_encode_value(vars, cc->remote_ncam, apicall) : ""),
+							webif_encode_value(vars, cl->account->cacheex.aio_version, apicall));
 					}
 					else if(cl->account->cacheex.feature_bitfield)
 					{
-						tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "%s [cx-aio < 9.2.3]", (cc->extended_mode ? cc->remote_ncam : ""));
+						tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "%s [cx-aio < 9.2.3]",
+							(cc->extended_mode ? webif_encode_value(vars, cc->remote_ncam, apicall) : ""));
 					}
 				}
 				else
@@ -4523,22 +4536,29 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 							{
 								if(cl->reader->cacheex.feature_bitfield & 32)
 								{
-									tpl_printf(vars, TPLADD, "CCD", "%s [cx-aio %s]", (cc->extended_mode ? cc->remote_ncam : ""), cl->reader->cacheex.aio_version);
+									tpl_printf(vars, TPLADD, "CCD", "%s [cx-aio %s]",
+											(cc->extended_mode ? xml_encode(vars, cc->remote_ncam) : ""),
+											xml_encode(vars, cl->reader->cacheex.aio_version));
 								}
 								else if(cl->reader->cacheex.feature_bitfield)
 								{
-										tpl_printf(vars, TPLADD, "CCD", "%s [cx-aio < 9.2.3]", (cc->extended_mode ? cc->remote_ncam : ""));
+									tpl_printf(vars, TPLADD, "CCD", "%s [cx-aio < 9.2.3]",
+											(cc->extended_mode ? xml_encode(vars, cc->remote_ncam) : ""));
+
 								}
 							}
 							else if(cl->account && cl->account->cacheex.feature_bitfield)
 							{
 								if(cl->account->cacheex.feature_bitfield & 32)
 								{
-									tpl_printf(vars, TPLADD, "CCD", "%s [cx-aio %s]", (cc->extended_mode ? cc->remote_ncam : ""), cl->account->cacheex.aio_version);
+									tpl_printf(vars, TPLADD, "CCD", "%s [cx-aio %s]",
+											(cc->extended_mode ? xml_encode(vars, cc->remote_ncam) : ""),
+											xml_encode(vars, cl->account->cacheex.aio_version));
 								}
 								else if(cl->account->cacheex.feature_bitfield)
 								{
-									tpl_printf(vars, TPLADD, "CCD", "%s [cx-aio < 9.2.3]", (cc->extended_mode ? cc->remote_ncam : ""));
+									tpl_printf(vars, TPLADD, "CCD", "%s [cx-aio < 9.2.3]",
+											(cc->extended_mode ? xml_encode(vars, cc->remote_ncam) : ""));
 								}
 							}
 							else
@@ -4563,22 +4583,28 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 						{
 							if(cl->reader->cacheex.feature_bitfield & 32)
 							{
-								tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "%s [cx-aio %s] missing icon: IC_%s_%s_%s.tpl", (cc->extended_mode ? cc->remote_ncam : ""), cl->reader->cacheex.aio_version, proto, cc->remote_version, cc->remote_build);
+								tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "%s [cx-aio %s] missing icon: IC_%s_%s_%s.tpl",
+										(cc->extended_mode ? webif_encode_value(vars, cc->remote_ncam, apicall) : ""),
+										webif_encode_value(vars, cl->reader->cacheex.aio_version, apicall), proto, cc->remote_version, cc->remote_build);
 							}
 							else if(cl->reader->cacheex.feature_bitfield)
 							{
-								tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "%s [cx-aio < 9.2.3] missing icon: IC_%s_%s_%s.tpl", (cc->extended_mode ? cc->remote_ncam : ""), proto, cc->remote_version, cc->remote_build);
+								tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "%s [cx-aio < 9.2.3] missing icon: IC_%s_%s_%s.tpl",
+										(cc->extended_mode ? webif_encode_value(vars, cc->remote_ncam, apicall) : ""), proto, cc->remote_version, cc->remote_build);
 							}
 						}
 						else if(cl->account && cl->account->cacheex.feature_bitfield)
 						{
 							if(cl->account->cacheex.feature_bitfield & 32)
 							{
-								tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "%s [cx-aio %s] missing icon: IC_%s_%s_%s.tpl", (cc->extended_mode ? cc->remote_ncam : ""), cl->account->cacheex.aio_version, proto, cc->remote_version, cc->remote_build);
+								tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "%s [cx-aio %s] missing icon: IC_%s_%s_%s.tpl",
+										(cc->extended_mode ? webif_encode_value(vars, cc->remote_ncam, apicall) : ""),
+										webif_encode_value(vars, cl->account->cacheex.aio_version, apicall), proto, cc->remote_version, cc->remote_build);
 							}
 							else if(cl->account->cacheex.feature_bitfield)
 							{
-								tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "%s [cx-aio < 9.2.3] missing icon: IC_%s_%s_%s.tpl", (cc->extended_mode ? cc->remote_ncam : ""), proto, cc->remote_version, cc->remote_build);
+								tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "%s [cx-aio < 9.2.3] missing icon: IC_%s_%s_%s.tpl",
+										(cc->extended_mode ? webif_encode_value(vars, cc->remote_ncam, apicall) : ""), proto, cc->remote_version, cc->remote_build);
 							}
 						}
 						else
@@ -4611,12 +4637,12 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 			if(cl->account->cacheex.feature_bitfield & 32)
 			{
 				snprintf(aiover, sizeof(aiover) / sizeof(char) -1, "%s", cl->account->cacheex.aio_version);
-				tpl_addVar(vars, TPLADD, "CLIENTPROTOTITLE", aiover);
+				tpl_addVar(vars, TPLADD, "CLIENTPROTOTITLE", webif_encode_value(vars, aiover, apicall));
 			}
 			else if(cl->account->cacheex.feature_bitfield)
 			{
 				snprintf(aiover, sizeof(aiover) / sizeof(char) -1, "%s", "[cx-aio: < 9.2.3]");
-				tpl_addVar(vars, TPLADD, "CLIENTPROTOTITLE", aiover);
+				tpl_addVar(vars, TPLADD, "CLIENTPROTOTITLE", webif_encode_value(vars, aiover, apicall));
 			}
 			else
 			{
@@ -4629,12 +4655,12 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 			if(cl->reader->cacheex.feature_bitfield & 32)
 			{
 				snprintf(aiover, sizeof(aiover) / sizeof(char) -1, "%s", cl->reader->cacheex.aio_version);
-				tpl_addVar(vars, TPLADD, "CLIENTPROTOTITLE", aiover);
+				tpl_addVar(vars, TPLADD, "CLIENTPROTOTITLE", webif_encode_value(vars, aiover, apicall));
 			}
 			else if(cl->reader->cacheex.feature_bitfield)
 			{
 				snprintf(aiover, sizeof(aiover) / sizeof(char) -1, "%s", "[cx-aio: < 9.2.3]");
-				tpl_addVar(vars, TPLADD, "CLIENTPROTOTITLE", aiover);
+				tpl_addVar(vars, TPLADD, "CLIENTPROTOTITLE", webif_encode_value(vars, aiover, apicall));
 			}
 			else
 			{
@@ -4656,7 +4682,7 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 					if(aiover[0] == '\0')
 						tpl_addVar(vars, TPLADD, "AIOVER", "");
 					else
-						tpl_printf(vars, TPLADD, "AIOVER", "[cx-aio %s]", aiover);
+						tpl_printf(vars, TPLADD, "AIOVER", "[cx-aio %s]", xml_encode(vars, aiover));
 
 					tpl_addVar(vars, TPLADD, "CLIENTPROTO", tpl_getTpl(vars, "PROTOCAMD3AIOPIC"));
 				}
@@ -4670,7 +4696,7 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 				if(cl->account && cl->cacheex_aio_checked)
 				{
 					if(cl->account->cacheex.feature_bitfield & 32)
-						tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "missing icon: IC_%s.tpl [cx-aio %s]", proto, cl->account->cacheex.aio_version);
+						tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "missing icon: IC_%s.tpl [cx-aio %s]", proto, webif_encode_value(vars, cl->account->cacheex.aio_version, apicall));
 					else if(cl->account->cacheex.feature_bitfield)
 						tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "missing icon: IC_%s.tpl [cx-aio < 9.2.3]", proto);
 					else
@@ -4680,7 +4706,7 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 				if(cl->reader && cl->cacheex_aio_checked)
 				{
 					if(cl->reader->cacheex.feature_bitfield & 32)
-						tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "missing icon: IC_%s.tpl [cx-aio %s]", proto, cl->reader->cacheex.aio_version);
+						tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "missing icon: IC_%s.tpl [cx-aio %s]", proto, webif_encode_value(vars, cl->reader->cacheex.aio_version, apicall));
 					else if(cl->reader->cacheex.feature_bitfield)
 						tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "missing icon: IC_%s.tpl [cx-aio < 9.2.3]", proto);
 					else
