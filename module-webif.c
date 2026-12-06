@@ -62,6 +62,7 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 
 static uint8_t useLocal = 1;
 #define PRINTF_LOCAL_D useLocal ? "%'d" : "%d"
+#define PRINTF_LOCAL_U useLocal ? "%'u" : "%u"
 #define PRINTF_LOCAL_F useLocal ? "%'.0f" : "%.0f"
 #define PRINTF_LOCAL_MB useLocal ? "%'.2f MB" : "%.2f MB"
 
@@ -1069,15 +1070,15 @@ static char *send_ncam_config_cache(struct templatevars *vars, struct uriparams 
 	tpl_addVar(vars, TPLADD, "CWCACHESETTINGS", value);
 	free_mk_t(value);
 
-	tpl_printf(vars, TPLADD, "CWCACHESIZE", "%d", cfg.cw_cache_size);
+	tpl_printf(vars, TPLADD, "CWCACHESIZE", "%u", cfg.cw_cache_size);
 
-	tpl_printf(vars, TPLADD, "CWCACHEMEMORY", "%d", cfg.cw_cache_memory);
+	tpl_printf(vars, TPLADD, "CWCACHEMEMORY", "%u", cfg.cw_cache_memory);
 
-	tpl_printf(vars, TPLADD, "ECMCACHESIZE", "%d", cfg.ecm_cache_size);
+	tpl_printf(vars, TPLADD, "ECMCACHESIZE", "%u", cfg.ecm_cache_size);
 
-	tpl_printf(vars, TPLADD, "ECMCACHEMEMORY", "%d", cfg.ecm_cache_memory);
+	tpl_printf(vars, TPLADD, "ECMCACHEMEMORY", "%u", cfg.ecm_cache_memory);
 
-	tpl_printf(vars, TPLADD, "ECMDROPTIME", "%d", cfg.ecm_cache_droptime);
+	tpl_printf(vars, TPLADD, "ECMDROPTIME", "%u", cfg.ecm_cache_droptime);
 #endif
 	value = mk_t_cacheex_valuetab(&cfg.cacheex_wait_timetab);
 	tpl_addVar(vars, TPLADD, "WAIT_TIME", value);
@@ -2340,7 +2341,7 @@ static char *send_ncam_reader(struct templatevars *vars, struct uriparams *param
 			tpl_printf(vars, TPLADD, "ECMSOK", PRINTF_LOCAL_D, rdr->ecmsok);
 			tpl_printf(vars, TPLADD, "ECMSOKREL", " (%.2f %%)", rdr->ecmshealthok);
 #ifdef CS_CACHEEX_AIO
-			tpl_printf(vars, TPLADD, "ECMSOKLG", PRINTF_LOCAL_D, rdr->ecmsoklg);
+			tpl_printf(vars, TPLADD, "ECMSOKLG", PRINTF_LOCAL_U, rdr->ecmsoklg);
 			tpl_printf(vars, TPLADD, "ECMSOKLGREL", " (%.2f %%)", rdr->ecmshealthoklg);
 #endif
 			tpl_printf(vars, TPLADD, "ECMSNOK", PRINTF_LOCAL_D, rdr->ecmsnok);
@@ -4649,6 +4650,8 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 	if(strncmp(proto, "cs3", 3) == 0)
 	{
 		tpl_addVar(vars, TPLADDONCE, "CLIENTPROTO", (char *)proto);
+		tpl_addVar(vars, TPLADDONCE, "CLIENTPROTOSORT", (char *)proto);
+		tpl_addVar(vars, TPLADD, "CLIENTPROTOTITLE", "");
 
 		char aiover[32];
 		aiover[0] = '\0';
@@ -4657,17 +4660,13 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 		{
 			if(cl->account->cacheex.feature_bitfield & 32)
 			{
-				snprintf(aiover, sizeof(aiover) / sizeof(char) -1, "%s", cl->account->cacheex.aio_version);
+				snprintf(aiover, sizeof(aiover), "%s", cl->account->cacheex.aio_version);
 				tpl_addVar(vars, TPLADD, "CLIENTPROTOTITLE", webif_encode_value(vars, aiover, apicall));
 			}
 			else if(cl->account->cacheex.feature_bitfield)
 			{
-				snprintf(aiover, sizeof(aiover) / sizeof(char) -1, "%s", "[cx-aio: < 9.2.3]");
-				tpl_addVar(vars, TPLADD, "CLIENTPROTOTITLE", webif_encode_value(vars, aiover, apicall));
-			}
-			else
-			{
-				tpl_addVar(vars, TPLADD, "CLIENTPROTOTITLE", "");
+				snprintf(aiover, sizeof(aiover), "< 9.2.3");
+				tpl_addVar(vars, TPLADD, "CLIENTPROTOTITLE", webif_encode_value(vars, "[cx-aio < 9.2.3]", apicall));
 			}
 		}
 
@@ -4675,17 +4674,13 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 		{
 			if(cl->reader->cacheex.feature_bitfield & 32)
 			{
-				snprintf(aiover, sizeof(aiover) / sizeof(char) -1, "%s", cl->reader->cacheex.aio_version);
+				snprintf(aiover, sizeof(aiover), "%s", cl->reader->cacheex.aio_version);
 				tpl_addVar(vars, TPLADD, "CLIENTPROTOTITLE", webif_encode_value(vars, aiover, apicall));
 			}
 			else if(cl->reader->cacheex.feature_bitfield)
 			{
-				snprintf(aiover, sizeof(aiover) / sizeof(char) -1, "%s", "[cx-aio: < 9.2.3]");
-				tpl_addVar(vars, TPLADD, "CLIENTPROTOTITLE", webif_encode_value(vars, aiover, apicall));
-			}
-			else
-			{
-				tpl_addVar(vars, TPLADD, "CLIENTPROTOTITLE", "");
+				snprintf(aiover, sizeof(aiover), "< 9.2.3");
+				tpl_addVar(vars, TPLADD, "CLIENTPROTOTITLE", webif_encode_value(vars, "[cx-aio < 9.2.3]", apicall));
 			}
 		}
 
@@ -6968,7 +6963,7 @@ static char *send_ncam_status(struct templatevars * vars, struct uriparams * par
 	tpl_printf(vars, TPLADD, "TOTAL_CACHEXHIT", "%d", first_client ? first_client->cwcacheexhit : 0);
 	tpl_printf(vars, TPLADD, "TOTAL_CACHESIZE", "%d", cache_size());
 #ifdef CS_CACHEEX_AIO
-	tpl_printf(vars, TPLADD, "TOTAL_CACHESIZE_LG", "%d", cache_size_lg());
+	tpl_printf(vars, TPLADD, "TOTAL_CACHESIZE_LG", "%u", cache_size_lg());
 #endif
 	tpl_printf(vars, TPLADD, "REL_CACHEXHIT", "%.2f", (first_client ? first_client->cwcacheexhit : 0) * 100 / cachesum);
 	tpl_addVar(vars, TPLADD, "CACHEEXSTATS", tpl_getTpl(vars, "STATUSCACHEX"));
@@ -8669,9 +8664,8 @@ static char *send_ncam_cacheex(struct templatevars * vars, struct uriparams * pa
 	{
 #ifdef CS_CACHEEX_AIO
 		i++;
-		char classname[9];
-		snprintf(classname, 8, "class%02d", i) < 0 ? abort() : (void)0;
-		classname[8] = '\0';
+		char classname[20];
+		snprintf(classname, sizeof(classname), "class%02d", i);
 		tpl_addVar(vars, TPLADD, "CLASSNAME", classname);
 #endif
 		if(cl->typ == 'c' && cl->account && cl->account->cacheex.mode)
@@ -8880,6 +8874,9 @@ static char *send_ncam_cacheex(struct templatevars * vars, struct uriparams * pa
 						tpl_addVar(vars, TPLADD, "PUSH", "");
 					}
 					tpl_addVar(vars, TPLADD, "HIT", "");
+#ifdef CS_CACHEEX_AIO
+					tpl_addVar(vars, TPLADD, "REL_CACHEXHITGOT", "");
+#endif
 					char channame[CS_SERVICENAME_SIZE];
 					char *lastchan = xml_encode(vars, get_servicename(cl, cacheex_stats_entry->cache_srvid, cacheex_stats_entry->cache_prid, cacheex_stats_entry->cache_caid, channame, sizeof(channame)));
 					tpl_addVar(vars, TPLADD, "LEVEL", lastchan);
@@ -8915,7 +8912,7 @@ static char *send_ncam_cacheex(struct templatevars * vars, struct uriparams * pa
 	tpl_printf(vars, TPLADD, "TOTAL_CACHEXHIT", PRINTF_LOCAL_D, first_client ? first_client->cwcacheexhit : 0);
 	tpl_printf(vars, TPLADD, "TOTAL_CACHESIZE", "%d", cache_size());
 #ifdef CS_CACHEEX_AIO
-	tpl_printf(vars, TPLADD, "TOTAL_CACHESIZE_LG", "%d", cache_size_lg());
+	tpl_printf(vars, TPLADD, "TOTAL_CACHESIZE_LG", "%u", cache_size_lg());
 #endif
 	tpl_printf(vars, TPLADD, "REL_CACHEXHIT", "%.2f", (first_client ? first_client->cwcacheexhit : 0) * 100 / cachesum);
 
@@ -10720,25 +10717,24 @@ void webif_client_add_lastresponsetime(struct s_client * cl, int32_t ltime, time
 
 void webif_client_init_lastreader(struct s_client * client, ECM_REQUEST * er, struct s_reader * er_reader, const char *stxt[])
 {
+#ifdef CS_CACHEEX_AIO
+	if(er->rc == E_CACHEEX && cfg.cacheex_srcname_webif)
+	{
+		if(er->cacheex_src && !er->cacheex_src->kill)
+			{ cs_strncpy(client->lastreader, username(er->cacheex_src), sizeof(client->lastreader)); }
+		else if(er_reader)
+			{ cs_strncpy(client->lastreader, username(er_reader->client), sizeof(client->lastreader)); }
+		else
+			{ cs_strncpy(client->lastreader, stxt[er->rc], sizeof(client->lastreader)); }
+		return;
+	}
+#endif
 	if(er_reader)
 	{
 		if(er->rc == E_FOUND)
 			{ cs_strncpy(client->lastreader, er_reader->label, sizeof(client->lastreader)); }
 		else if(er->rc == E_CACHEEX)
-		#ifdef CS_CACHEEX_AIO
-		{
-			if (cfg.cacheex_srcname_webif)
-			{
-				cs_strncpy(client->lastreader, username(er_reader->client), sizeof(client->lastreader));
-			}
-			else
-			{
-				cs_strncpy(client->lastreader, "cache3", sizeof(client->lastreader));
-			}
-		}
-		#else
 			{ cs_strncpy(client->lastreader, "cache3", sizeof(client->lastreader)); }
-		#endif
 		else if(er->rc < E_NOTFOUND)
 			{ snprintf(client->lastreader, sizeof(client->lastreader) - 1, "%.54s (cache)", er_reader->label); }
 		else
