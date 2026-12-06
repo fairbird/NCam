@@ -568,41 +568,18 @@ int8_t cacheex_maxhop_lg(struct s_client *cl)
 	int max = 10;
 	int maxhop = cacheex_maxhop(cl);
 	int maxhop_lg = maxhop;
+	int8_t cfg_maxhop_lg = 0;
 
 	if(cl->reader && cl->reader->cacheex.maxhop_lg)
-	{
-		if(cl->reader->cacheex.maxhop_lg > max)
-		{
-			cl->reader->cacheex.maxhop_lg = max;
-		}
-		if(cl->reader->cacheex.maxhop_lg < maxhop)
-		{
-			maxhop_lg = maxhop;
-		}
-		else
-		{
-			maxhop_lg = cl->reader->cacheex.maxhop_lg;
-		}
-
-		cl->reader->cacheex.maxhop_lg = maxhop_lg;
-	}
+		{ cfg_maxhop_lg = cl->reader->cacheex.maxhop_lg; }
 	else if(cl->account && cl->account->cacheex.maxhop_lg)
+		{ cfg_maxhop_lg = cl->account->cacheex.maxhop_lg; }
+
+	if(cfg_maxhop_lg)
 	{
-		if(cl->account->cacheex.maxhop_lg > max)
-		{
-			cl->account->cacheex.maxhop_lg = max;
-		}
-
-		if(cl->account->cacheex.maxhop_lg < maxhop)
-		{
-			maxhop_lg = maxhop;
-		}
-		else
-		{
-			maxhop_lg = cl->account->cacheex.maxhop_lg;
-		}
-
-		cl->account->cacheex.maxhop_lg = maxhop_lg;
+		if(cfg_maxhop_lg > max)
+			{ cfg_maxhop_lg = max; }
+		maxhop_lg = (cfg_maxhop_lg < maxhop) ? maxhop : cfg_maxhop_lg;
 	}
 	return maxhop_lg;
 }

@@ -1260,6 +1260,10 @@ void reader_get_ecm(struct s_reader *reader, ECM_REQUEST *er)
 		cs_readlock(__func__, &ea->ecmanswer_lock);
 		if(ea->rc < E_99)
 		{
+#ifdef CS_CACHEEX_AIO
+				if(ea->rc == E_FOUND && ea->localgenerated)
+					{ er->localgenerated = 1; }
+#endif
 			cs_readunlock(__func__, &ea->ecmanswer_lock);
 			cs_log_dbg(D_LB, "{client %s, caid %04X, prid %06X, srvid %04X} [reader_get_ecm] ecm already sent to reader %s (%s)", (check_client(er->client) ? er->client->account->usr : "-"), er->caid, er->prid, er->srvid, reader ? reader->label : "-", ea->rc==E_FOUND?"OK":"NOK");
 
