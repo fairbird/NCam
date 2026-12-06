@@ -912,6 +912,7 @@ void camd35_cacheex_feature_request_save(struct s_client *cl, uint8_t *buf)
 	if(!check_client(cl))
 		{ return; }
 
+	cl->cacheex_aio_checked = 1;
 	int32_t field = b2i(2, (buf+20));
 
 	if(cl->typ == 'c' && cl->account && (cl->account->cacheex.mode == 2 || cl->account->cacheex.mode == 1))
@@ -1049,6 +1050,7 @@ void camd35_cacheex_feature_request(struct s_client *cl)
 
 	i2b_buf(2, CACHEEX_FEATURES, buf + i); // set feature-list here
 
+	cl->cacheex_aio_checked = 1;
 	camd35_send_without_timeout(cl, buf, 12); //send adds +20
 }
 
@@ -1797,10 +1799,12 @@ bool camd35_cacheex_server(struct s_client *client, uint8_t *mbuf, int32_t n)
 		break;
 #ifdef CS_CACHEEX_AIO
 	case 0x40:	// cacheex-features request
-		camd35_cacheex_feature_request_reply(client, mbuf);
+		if(n >= 22)
+			{ camd35_cacheex_feature_request_reply(client, mbuf); }
 		break;
 	case 0x41:	// cacheex-features answer
-		// camd35_cacheex_feature_request_save(client, mbuf);
+		if(n >= 22)
+			{ camd35_cacheex_feature_request_save(client, mbuf); }
 		break;
 	case 0x42:	// cacheex-feature trigger in
 		camd35_cacheex_feature_trigger_in(client, mbuf, n);
@@ -1841,10 +1845,12 @@ bool camd35_cacheex_recv_chk(struct s_client *client, uint8_t *buf, int32_t bufl
 		break;
 #ifdef CS_CACHEEX_AIO
 	case 0x40:	  // cacheex-features request
-		camd35_cacheex_feature_request_reply(client, buf);
+		if(buflen >= 22)
+			{ camd35_cacheex_feature_request_reply(client, buf); }
 		break;
 	case 0x41:	// cacheex-features answer
-		// camd35_cacheex_feature_request_save(client, buf);
+		if(buflen >= 22)
+			{ camd35_cacheex_feature_request_save(client, buf); }
 		break;
 	case 0x42:	// cacheex-feature trigger in
 		camd35_cacheex_feature_trigger_in(client, buf, buflen);

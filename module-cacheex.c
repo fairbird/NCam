@@ -681,11 +681,8 @@ void cacheex_cache_push(ECM_REQUEST *er)
 						&& (er->localgenerated 													//  lg-flag-check
 						|| chk_srvid_localgenerated_only_exception(er)	 						//		lg-only-service-exception
 						|| !(cl->account->cacheex.localgenerated_only						 	//		usr-lg-only
-							|| (
-							(cl->account->cacheex.feature_bitfield & 64)					 		// cx-aio >= 9.2.6 => check ftab
-								&&	(chk_lg_only(er, &cl->account->cacheex.lg_only_tab) 			// usr-lg-only-ftab (feature 64)
-									|| chk_lg_only(er, &cfg.cacheex_lg_only_tab)) 					// global-lg-only-ftab (feature 64)
-							)
+							|| chk_lg_only(er, &cl->account->cacheex.lg_only_tab) 			// usr-lg-only-ftab
+							|| chk_lg_only(er, &cfg.cacheex_lg_only_tab) 					// global-lg-only-ftab
 						)
 					)
 						&& (chk_cwcheck(er, cl->account->cacheex.cw_check_for_push))			// check cw_check-counter if enabled
@@ -734,11 +731,8 @@ void cacheex_cache_push(ECM_REQUEST *er)
 					&& (er->localgenerated 													//  lg-only-check
 						|| chk_srvid_localgenerated_only_exception(er)	 					//		service-exception
 						|| !(rdr->cacheex.localgenerated_only							 	//		rdr-lg-only
-							|| (
-							(rdr->cacheex.feature_bitfield & 64)					 		// cx-aio >= 9.2.6 => check ftab
-								&&	(chk_lg_only(er, &rdr->cacheex.lg_only_tab) 			// rdr-lg-only-ftab (feature 64)
-									|| chk_lg_only(er, &cfg.cacheex_lg_only_tab)) 			// global-lg-only-ftab (feature 64)
-							)
+							|| chk_lg_only(er, &rdr->cacheex.lg_only_tab) 			// rdr-lg-only-ftab
+							|| chk_lg_only(er, &cfg.cacheex_lg_only_tab) 			// global-lg-only-ftab
 						)
 					)
 					&& (chk_cwcheck(er, rdr->cacheex.cw_check_for_push))                     // check cw_check-counter if enabled
