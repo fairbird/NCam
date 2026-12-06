@@ -1500,7 +1500,7 @@ char* cxaio_ftab_to_buf(FTAB *lg_only_ftab)
 
 		if(!nprids)
 		{
-			pos += (size_t)snprintf(ret + pos, total + 1 - pos, "01000000");
+			pos += (size_t)snprintf(ret + pos, total + 1 - pos, "01%06X", NO_PROVID_VALUE);
 		}
 		else
 		{

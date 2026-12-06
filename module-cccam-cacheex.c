@@ -439,33 +439,30 @@ void cc_cacheex_feature_trigger_in(struct s_client *cl, uint8_t *buf, int32_t bu
 			{
 				for(j = 0; j < filter_count; j++)
 				{
-					FILTER d;
-					memset(&d, 0, sizeof(d));
-
-					d.caid = b2i(2, buf + i);
+					uint16_t caid = b2i(2, buf + i);
 					i += 2;
 
-					d.nprids = b2i(1, buf + i);
+					uint8_t nprids = b2i(1, buf + i);
 					i += 1;
 
-					for(k=0; k < d.nprids; k++)
+					for(k = 0; k < nprids; k++)
 					{
-						d.prids[k] = b2i(3, buf + i);
+						uint32_t prid = b2i(3, buf + i);
 						i += 3;
 
-						if(!chk_ident_filter(d.caid, d.prids[k], lgonly_tab))
+						if(!chk_lg_only_cp(caid, prid, lgonly_tab))
 						{
-							cs_log_dbg(D_CACHEEX, "%04X:%06X not found in local settings - adding them", d.caid, d.prids[k]);
+							cs_log_dbg(D_CACHEEX, "%04X:%06X not found in local settings - adding them", caid, prid);
 
 							for(l = rc = 0; (!rc) && (l < lgonly_tab->nfilts); l++)
 							{
-								if(lgonly_tab->filts[l].caid == d.caid)
+								if(lgonly_tab->filts[l].caid == caid)
 								{
 									rc = 1;
 
 									if(lgonly_tab->filts[l].nprids+1 <= CS_MAXPROV)
 									{
-										lgonly_tab->filts[l].prids[lgonly_tab->filts[l].nprids] = d.prids[k];
+										lgonly_tab->filts[l].prids[lgonly_tab->filts[l].nprids] = prid;
 										lgonly_tab->filts[l].nprids++;
 									}
 									else
@@ -476,6 +473,11 @@ void cc_cacheex_feature_trigger_in(struct s_client *cl, uint8_t *buf, int32_t bu
 							}
 							if(!rc)
 							{
+								FILTER d;
+								memset(&d, 0, sizeof(d));
+								d.caid = caid;
+								d.nprids = 1;
+								d.prids[0] = prid;
 								ftab_add(lgonly_tab, &d);
 							}
 						}
