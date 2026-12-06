@@ -1406,7 +1406,7 @@ void distribute_ea(struct s_ecm_answer *ea)
 	{
 		cs_log_dbg(D_LB, "{client %s, caid %04X, prid %06X, srvid %04X} [distribute_ea] send ea (%s) by reader %s answering for client %s", (check_client(ea_temp->er->client) ? ea_temp->er->client->account->usr : "-"), ea_temp->er->caid, ea_temp->er->prid, ea_temp->er->srvid, ea->rc==E_FOUND?"OK":"NOK", ea_temp->reader->label, (check_client(ea->er->client) ? ea->er->client->account->usr : "-"));
 #ifdef CS_CACHEEX_AIO
-		if(ea->rc==E_FOUND && ea->er->localgenerated)
+		if(ea->rc==E_FOUND && ea->localgenerated)
 			{ ea_temp->er->localgenerated = 1; }
 #endif
 		// e.g. we cannot send timeout, because "ea_temp->er->client" could wait/ask other readers! Simply set not_found if different from E_FOUND!
@@ -1592,11 +1592,11 @@ int32_t send_dcw(struct s_client *client, ECM_REQUEST *er)
 	if(er->cw_count>1)
 	{
 #ifdef CS_CACHEEX_AIO
-		if(er->cw_count > 0x0F000000 || er->localgenerated)
+		if(er->cw_count >= 0x0F000000 || er->localgenerated)
 		{
-			uint32_t cw_count_cleaned = er->cw_count ^ 0x0F000000;
+			uint32_t cw_count_cleaned = (er->cw_count >= 0x0F000000) ? (er->cw_count & ~0x0F000000U) : er->cw_count;
 			if(cw_count_cleaned > 1)
-				snprintf(sreason+cx2, (sizeof sreason)-cx2, " (cw count %d) (lg)", cw_count_cleaned);
+				snprintf(sreason+cx2, (sizeof sreason)-cx2, " (cw count %u) (lg)", cw_count_cleaned);
 			else
 				snprintf(sreason+cx2, (sizeof sreason)-cx2, " (lg)");
 		}
@@ -2085,7 +2085,7 @@ void request_cw_from_readers(ECM_REQUEST *er, uint8_t stop_stage)
 
 void add_cache_from_reader(ECM_REQUEST *er, struct s_reader *rdr, uint32_t csp_hash, uint8_t *ecmd5, uint8_t *cw, int16_t caid, int32_t prid, int16_t srvid
 #ifdef CS_CACHEEX_AIO
-				, int32_t ecm_time
+				, int32_t ecm_time, uint8_t localgenerated
 #endif
 )
 {
@@ -2108,7 +2108,7 @@ void add_cache_from_reader(ECM_REQUEST *er, struct s_reader *rdr, uint32_t csp_h
 		ecm->selected_reader = rdr;
 #ifdef CS_CACHEEX_AIO
 		ecm->ecm_time = ecm_time;
-		ecm->localgenerated = er->localgenerated;
+		ecm->localgenerated = localgenerated;
 #endif
 #ifdef CS_CACHEEX
 		if(rdr && cacheex_reader(rdr))
@@ -2217,6 +2217,9 @@ void chk_dcw(struct s_ecm_answer *ea)
 		ert->cw_ex = ea->cw_ex;
 		ert->rcEx = 0;
 		ert->rc = ea->rc;
+#ifdef CS_CACHEEX_AIO
+		ert->localgenerated = ea->localgenerated;
+#endif
 		ert->grp |= eardr->grp;
 		cs_strncpy(ert->msglog, ea->msglog, sizeof(ert->msglog));
 #ifdef HAVE_DVBAPI
@@ -2494,7 +2497,7 @@ int32_t write_ecm_answer(struct s_reader *reader, ECM_REQUEST *er, int8_t rc, ui
 	cs_ftime(&now);
 
 #ifdef CS_CACHEEX_AIO
-	uint8_t dontsetAnswered = 0;
+	uint8_t is_lg = (rc < E_NOTFOUND && reader && !is_network_reader(reader)) ? 1 : 0;
 #endif
 	uint8_t dontwriteStats = 0;
 
@@ -2506,16 +2509,23 @@ int32_t write_ecm_answer(struct s_reader *reader, ECM_REQUEST *er, int8_t rc, ui
 		er_reader_cp->rc = rc;
 		er_reader_cp->idx = 0;
 #ifdef CS_CACHEEX_AIO
-		er->localgenerated = er_reader_cp->localgenerated;
+		if(rc < E_NOTFOUND && er_reader_cp->localgenerated)
+			{ is_lg = 1; }
 #endif
 
 		timeout = time(NULL) - ((cfg.ctimeout + 500) / 1000 + 1);
 		if(er->tps.time < timeout)
 			{ return 0; }
 	}
+#ifdef CS_CACHEEX_AIO
+	else if(er && rc < E_NOTFOUND && er->localgenerated)
+	{
+		is_lg = 1;
+	}
+#endif
 
 #ifdef CS_CACHEEX_AIO
-	if(rc < E_NOTFOUND && !er->localgenerated && !chk_srvid_localgenerated_only_exception(er))
+	if(rc < E_NOTFOUND && !is_lg && !chk_srvid_localgenerated_only_exception(er))
 	{
 		bool lg_only_in = reader->cacheex.localgenerated_only_in;
 		if(!lg_only_in)
@@ -2528,7 +2538,6 @@ int32_t write_ecm_answer(struct s_reader *reader, ECM_REQUEST *er, int8_t rc, ui
 		{
 			cs_log_dbg(D_CACHEEX, "reader: %s !er->localgenerated - rc: E_NOTFOUND set, no stats written for reader", reader ? reader->label : "-");
 			rc = E_NOTFOUND;
-			dontsetAnswered = 1;
 			dontwriteStats = 1;
 		}
 	}
@@ -2667,7 +2676,7 @@ int32_t write_ecm_answer(struct s_reader *reader, ECM_REQUEST *er, int8_t rc, ui
 					rcEx = E2_WRONG_CHKSUM;
 					cs_log("Probably got bad CW from reader: %s, caid %04X, srvid %04X (%s) - dropping CW, lg: %i", reader->label, er->caid, er->srvid, ecmd5s
 #ifdef CS_CACHEEX_AIO
-						, er->localgenerated);
+						, is_lg);
 #else
 						, 0);
 #endif
@@ -2676,7 +2685,7 @@ int32_t write_ecm_answer(struct s_reader *reader, ECM_REQUEST *er, int8_t rc, ui
 				{
 					cs_log("Probably got bad CW from reader: %s, caid %04X, srvid %04X (%s), lg: %i", reader->label, er->caid, er->srvid, ecmd5s
 #ifdef CS_CACHEEX_AIO
-						, er->localgenerated);
+						, is_lg);
 #else
 						, 0);
 #endif
@@ -2689,10 +2698,14 @@ int32_t write_ecm_answer(struct s_reader *reader, ECM_REQUEST *er, int8_t rc, ui
 #ifdef CW_CYCLE_CHECK
 	uint8_t cwc_ct = er->cwc_cycletime > 0 ? er->cwc_cycletime : 0;
 	uint8_t cwc_ncwc = er->cwc_next_cw_cycle < 2 ? er->cwc_next_cw_cycle : 2;
-	if(!checkcwcycle(er->client, er, reader, cw, rc, cwc_ct, cwc_ncwc))
+	if(!checkcwcycle(er->client, er, reader, cw, rc, cwc_ct, cwc_ncwc
+#ifdef CS_CACHEEX_AIO
+			, is_lg
+#endif
+		))
 	{
 #ifdef CS_CACHEEX_AIO
-		if(!er->localgenerated)
+		if(!is_lg)
 		{
 #endif
 			rc = E_NOTFOUND;
@@ -2710,16 +2723,11 @@ int32_t write_ecm_answer(struct s_reader *reader, ECM_REQUEST *er, int8_t rc, ui
 	else { cs_log_dbg(D_CACHEEX | D_CWC | D_LB, "{client %s, caid %04X, srvid %04X} [write_ecm_answer] cyclecheck passed! Reader: %s rc: %i", (er->client ? er->client->account->usr : "-"), er->caid, er->srvid, reader ? reader->label : "-", rc); }
 #endif
 	//END -- SPECIAL CHECKs for rc
-
-#ifdef CS_CACHEEX_AIO
-	if(!dontsetAnswered)
-	{
-#endif
-		ea->status |= REQUEST_ANSWERED;
-#ifdef CS_CACHEEX_AIO
-	}
-#endif
+	ea->status |= REQUEST_ANSWERED;
 	ea->rc = rc;
+#ifdef CS_CACHEEX_AIO
+	ea->localgenerated = (rc < E_NOTFOUND) ? is_lg : 0;
+#endif
 	ea->ecm_time = comp_timeb(&now, &ea->time_request_sent);
 	if(ea->ecm_time < 1) { ea->ecm_time = 1; } // set ecm_time 1 if answer immediately
 	ea->rcEx = rcEx;
@@ -2768,7 +2776,7 @@ int32_t write_ecm_answer(struct s_reader *reader, ECM_REQUEST *er, int8_t rc, ui
 #endif
 			add_cache_from_reader(er, reader, er->csp_hash, er->ecmd5, ea->cw, er->caid, er->prid, er->srvid
 #ifdef CS_CACHEEX_AIO
-					, ecmtime);
+					, ecmtime, ea->localgenerated);
 #else
 					);
 #endif
@@ -2794,7 +2802,7 @@ int32_t write_ecm_answer(struct s_reader *reader, ECM_REQUEST *er, int8_t rc, ui
 		if(reader && reader->ecm_log_enabled) write_ecm_cw_log(reader,er,cw);
 			reader->ecmsok++;
 #ifdef CS_CACHEEX_AIO
-			if(er->localgenerated)
+			if(localgenerated)
 				reader->ecmsoklg++;
 #endif
 			reader->webif_ecmsok++;
@@ -2811,7 +2819,7 @@ int32_t write_ecm_answer(struct s_reader *reader, ECM_REQUEST *er, int8_t rc, ui
 #endif
 				first_client->cwcacheexgot++;
 #ifdef CS_CACHEEX_AIO
-				if(er->localgenerated)
+				if(localgenerated)
 				{
 					eacl->cwcacheexgotlg++;
 					first_client->cwcacheexgotlg++;
@@ -2986,7 +2994,7 @@ void write_ecm_answer_fromcache(struct s_write_from_cache *wfc)
 	er = wfc->er_new;
 	ecm = wfc->er_cache;
 #ifdef CS_CACHEEX_AIO
-	if(ecm->localgenerated || (ecm->cw_count > 0x0F000000))
+	if(ecm->localgenerated || (ecm->cw_count >= 0x0F000000))
 		{ er->localgenerated = 1; }
 #endif
 	int8_t rc_orig = er->rc;
@@ -3029,7 +3037,7 @@ void write_ecm_answer_fromcache(struct s_write_from_cache *wfc)
 		{
 			cacheex_add_stats(er->client, er->caid, er->srvid, er->prid, 0
 #ifdef CS_CACHEEX_AIO
-					, er->localgenerated);
+					, ea->localgenerated);
 #else
 					);
 #endif
@@ -3039,7 +3047,7 @@ void write_ecm_answer_fromcache(struct s_write_from_cache *wfc)
 			first_client->cwcacheexpush++;
 
 #ifdef CS_CACHEEX_AIO
-			if(er->localgenerated)
+			if(localgenerated)
 			{
 				er->client->cwcacheexpushlg++;
 				first_client->cwcacheexpushlg++;
@@ -3059,9 +3067,9 @@ void write_ecm_answer_fromcache(struct s_write_from_cache *wfc)
 
 		if(rc_orig == E_UNHANDLED)
 		{
-			cs_log_dbg(D_LB,"{client %s, caid %04X, prid %06X, srvid %04X} [write_ecm_answer_fromcache] found cw in CACHE (count %d)!", (check_client(er->client)?er->client->account->usr:"-"),er->caid, er->prid, er->srvid,
+			cs_log_dbg(D_LB,"{client %s, caid %04X, prid %06X, srvid %04X} [write_ecm_answer_fromcache] found cw in CACHE (count %u)!", (check_client(er->client)?er->client->account->usr:"-"),er->caid, er->prid, er->srvid,
 #ifdef CS_CACHEEX_AIO
-					 (er->cw_count > 0x0F000000) ? er->cw_count ^= 0x0F000000 : er->cw_count);
+					 (er->cw_count >= 0x0F000000) ? (er->cw_count & ~0x0F000000U) : er->cw_count);
 #else
 					 er->cw_count);
 #endif

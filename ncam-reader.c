@@ -1169,6 +1169,9 @@ int32_t casc_process_ecm(struct s_reader *reader, ECM_REQUEST *er)
 #ifdef CS_CACHEEX
 	cl->ecmtask[n].csp_lastnodes = NULL; // This avoids double free of csp_lastnodes!
 #endif
+#ifdef CS_CACHEEX_AIO
+	cl->ecmtask[n].localgenerated = 0;
+#endif
 	cl->ecmtask[n].parent = er;
 
 	if(reader->typ == R_NEWCAMD)

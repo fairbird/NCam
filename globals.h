@@ -1195,6 +1195,9 @@ struct s_ecm_answer
 	struct s_ecm_answer *pending;
 	struct s_ecm_answer *pending_next;
 	bool is_pending;
+#ifdef CS_CACHEEX_AIO
+	uint8_t			localgenerated;
+#endif
 };
 
 struct s_acasc_shm

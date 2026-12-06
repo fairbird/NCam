@@ -727,7 +727,12 @@ static void count_ign(struct s_client *client)
 	}
 }
 
-uint8_t checkcwcycle(struct s_client *client, ECM_REQUEST *er, struct s_reader *reader, uint8_t *cw, int8_t rc, uint8_t cycletime_fr, uint8_t next_cw_cycle_fr)
+
+uint8_t checkcwcycle(struct s_client *client, ECM_REQUEST *er, struct s_reader *reader, uint8_t *cw, int8_t rc, uint8_t cycletime_fr, uint8_t next_cw_cycle_fr
+#ifdef CS_CACHEEX_AIO
+		, uint8_t localgenerated
+#endif
+)
 {
 
 	if(!cfg.cwcycle_check_enable)
@@ -778,7 +783,7 @@ uint8_t checkcwcycle(struct s_client *client, ECM_REQUEST *er, struct s_reader *
 		if(cfg.onbadcycle > 0)    // ignore ECM Request
 		{
 #ifdef CS_CACHEEX_AIO
-			if(!er->localgenerated)
+			if(!localgenerated)
 			{
 #endif
 				cs_log("cyclecheck [Bad CW Cycle] for: %s %s from: %s -> drop cw (ECM Answer)", user, er_ecmf, c_reader); //D_CWC| D_TRACE
@@ -801,7 +806,7 @@ uint8_t checkcwcycle(struct s_client *client, ECM_REQUEST *er, struct s_reader *
 
 	case 2: // ER to OLD
 #ifdef CS_CACHEEX_AIO
-		if(!er->localgenerated)
+		if(!localgenerated)
 		{
 #endif
 			count_nok(client);
@@ -847,7 +852,7 @@ uint8_t checkcwcycle(struct s_client *client, ECM_REQUEST *er, struct s_reader *
 		if(cfg.onbadcycle > 0)    // ignore ECM Request
 		{
 #ifdef CS_CACHEEX_AIO
-			if(!er->localgenerated)
+			if(localgenerated)
 			{
 #endif
 				cs_log("cyclecheck [Bad CW Cycle already Counted] for: %s %s from: %s -> drop cw (ECM Answer)", user, er_ecmf, c_reader);

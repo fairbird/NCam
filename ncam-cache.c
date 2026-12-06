@@ -309,14 +309,18 @@ static bool cwcycle_check_cache(struct s_client *cl, ECM_REQUEST *er, CW *cw)
 
 	uint8_t cwc_ct   = cw->cwc_cycletime > 0 ? cw->cwc_cycletime : 0;
 	uint8_t cwc_ncwc = cw->cwc_next_cw_cycle < 2 ? cw->cwc_next_cw_cycle : 2;
-	if(checkcwcycle(cl, er, NULL, cw->cw, 0, cwc_ct, cwc_ncwc) != 0)
+	if(checkcwcycle(cl, er, NULL, cw->cw, 0, cwc_ct, cwc_ncwc
+#ifdef CS_CACHEEX_AIO
+			, cw->localgenerated
+#endif
+		) != 0)
 	{
 		cs_log_dbg(D_CWC | D_LB, "{client %s, caid %04X, srvid %04X} [check_cache] cyclecheck passed ecm in INT. cache.", (cl ? cl->account->usr : "-"), er->caid, er->srvid);
 	}
 	else
 	{
 #ifdef CS_CACHEEX_AIO
-		if(!er->localgenerated)
+		if(localgenerated)
 		{
 #endif
 			cs_log_dbg(D_CWC, "cyclecheck [BAD CW Cycle] from Int. Cache detected.. {client %s, caid %04X, srvid %04X} [check_cache] -> skip cache answer", (cl ? cl->account->usr : "-"), er->caid, er->srvid);
@@ -826,10 +830,6 @@ void add_cache(ECM_REQUEST *er)
 			cw->count |= 0x0F000000;
 			lg_cache_size++;
 		}
-	}
-	else
-	{
-		cw->localgenerated = 0;
 	}
 #endif
 
