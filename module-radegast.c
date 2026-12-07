@@ -205,44 +205,76 @@ static void radegast_send_dcw(struct s_client *client, ECM_REQUEST *er)
 static void radegast_process_ecm(uint8_t *buf, int32_t l)
 {
 	int32_t i, n, sl;
+	uint16_t caid = 0, srvid = 0;
+	uint32_t prid = 0;
+	int16_t ecmlen = 0;
+	const uint8_t *ecm_ptr = NULL;
+	bool corrupt = false;
 	ECM_REQUEST *er;
 	struct s_client *cl = cur_client();
 
-	if(!(er = get_ecmtask()))
-		{ return; }
-
-	for(i = 0; i+1 < l; i += (sl + 2))
+	if(!buf || l <= 0)
 	{
+		cs_log("WARNING: ECM-request corrupt");
+		return;
+	}
+
+	for(i = 0; i < l; i += (sl + 2))
+	{
+		if(l - i < 2)
+		{
+			corrupt = true;
+			break;
+		}
+
 		sl = buf[i + 1];
+		if(sl > l - i - 2)
+		{
+			corrupt = true;
+			break;
+		}
 
 		switch(buf[i])
 		{
 			case 2: // CAID (upper byte only, oldstyle)
-				if(i+2 >= l)
-					{ break; }
-				er->caid = buf[i + 2] << 8;
+				if(sl < 1)
+				{
+					corrupt = true;
+					break;
+				}
+				caid = buf[i + 2] << 8;
 				break;
 
 			case 10: // CAID
-				if(i+3 >= l)
-					{ break; }
-				er->caid = b2i(2, buf + i + 2);
+				if(sl < 2)
+				{
+					corrupt = true;
+					break;
+				}
+				caid = b2i(2, buf + i + 2);
 				break;
 
 			case 3: // ECM DATA
-				if(i+4 >= l)
-					{ break; }
-				er->ecmlen = (((buf[i + 1 + 2] & 0x0F) << 8) | buf[i + 2 + 2]) + 3;
-				if(er->ecmlen < 3 || er->ecmlen > MAX_ECM_SIZE || i+2+er->ecmlen > l)
-					{ break; }
-				memcpy(er->ecm, buf + i + 2, er->ecmlen);
+			{
+				if(sl < 3)
+				{
+					corrupt = true;
+					break;
+				}
+				int32_t sct_len = (((buf[i + 3] & 0x0F) << 8) | buf[i + 4]) + 3;
+				if(sct_len < 3 || sct_len > sl || sct_len > MAX_ECM_SIZE)
+				{
+					corrupt = true;
+					break;
+				}
+				ecm_ptr = buf + i + 2;
+				ecmlen = (int16_t)sct_len;
 				break;
+			}
 
 			case 6: // PROVID (ASCII)
-				if(i+2+sl > l)
-					{ break; }
 				n = (sl > 6) ? 3 : (sl >> 1);
-				er->prid = cs_atoi((char *) buf + i + 2 + sl - (n << 1), n, 0);
+				prid = (n > 0) ? cs_atoi((char *) buf + i + 2 + sl - (n << 1), n, 0) : 0;
 				break;
 
 			case 7: // KEYNR (ASCII), not needed
@@ -252,17 +284,38 @@ static void radegast_process_ecm(uint8_t *buf, int32_t l)
 				break;
 
 			case 9: // Adding srvid because ECM contains 0000
-				if(i+2 >= l)
-					{ break; }
-				er->srvid = (buf[i + 4] << 8 ) | (buf[i + 2]);
+				if(sl < 3)
+				{
+					corrupt = true;
+					break;
+				}
+				srvid = (buf[i + 4] << 8) | buf[i + 2];
 				break;
 		}
+
+		if(corrupt)
+			{ break; }
 	}
 
-	if(l != i)
-		{ cs_log("WARNING: ECM-request corrupt"); }
-	else
-		{ get_cw(cl, er); }
+	if(corrupt || l != i)
+	{
+		cs_log("WARNING: ECM-request corrupt");
+		return;
+	}
+
+	if(!(er = get_ecmtask()))
+		{ return; }
+
+	er->caid = caid;
+	er->prid = prid;
+	er->srvid = srvid;
+	if(ecm_ptr)
+	{
+		er->ecmlen = ecmlen;
+		memcpy(er->ecm, ecm_ptr, ecmlen);
+	}
+
+	get_cw(cl, er);
 }
 
 static void radegast_process_unknown(uint8_t *buf)
