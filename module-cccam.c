@@ -5073,8 +5073,6 @@ void cc_update_nodeid(void)
 
 	cc_node_id[6] = sum >> 8;
 	cc_node_id[7] = sum & 0xff;
-
-	memcpy(cfg.cc_fixed_nodeid, cc_node_id, 8);
 }
 
 bool cccam_forward_origin_card(ECM_REQUEST *er)

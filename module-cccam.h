@@ -24,6 +24,7 @@ static inline void cccam_done_share(void) { }
 #endif
 
 #if defined(MODULE_CCCAM)
+extern uint8_t cc_node_id[8];
 bool cccam_forward_origin_card(ECM_REQUEST *er);
 bool cccam_snprintf_cards_stat(struct s_client *cl, char *emmtext, size_t emmtext_sz);
 bool cccam_client_extended_mode(struct s_client *cl);

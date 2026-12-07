@@ -1491,24 +1491,31 @@ static char *send_ncam_config_cccam(struct templatevars *vars, struct uriparams 
 
 	setActiveSubMenu(vars, MNU_CFG_CCCAM);
 
+#ifdef MODULE_CCCSHARE
 	if(strcmp(getParam(params, "button"), "Refresh list") == 0)
 	{
 		if(!webif_deny_readonly(vars))
 		{
 			cs_log_dbg(D_TRACE, "Entitlements: Refresh Shares start");
-#ifdef MODULE_CCCSHARE
 			refresh_shares();
-#endif
 			cs_log_dbg(D_TRACE, "Entitlements: Refresh Shares finished");
 			tpl_addMsg(vars, "Refresh Shares started");
 		}
 	}
+#endif
 
 	webif_save_config("cccam", vars, params);
 
 	if(streq(getParam(params, "action"), "execute") && !cfg.http_readonly)
 		{ cc_update_nodeid(); }
 
+	tpl_printf(vars, TPLADD, "RECV_TIMEOUT", "%u", cfg.cc_recv_timeout);
+
+	tpl_printf(vars, TPLADD, "NODEID", "%02X%02X%02X%02X%02X%02X%02X%02X",
+			cc_node_id[0], cc_node_id[1], cc_node_id[2], cc_node_id[3],
+			cc_node_id[4], cc_node_id[5], cc_node_id[6], cc_node_id[7]);
+
+#ifdef MODULE_CCCSHARE
 	char *value = mk_t_cccam_port();
 	tpl_addVar(vars, TPLAPPEND, "PORT", value);
 	free_mk_t(value);
@@ -1564,13 +1571,8 @@ static char *send_ncam_config_cccam(struct templatevars *vars, struct uriparams 
 	}
 
 	tpl_printf(vars, TPLADD, "UPDATEINTERVAL", "%d", cfg.cc_update_interval);
-	tpl_printf(vars, TPLADD, "RECV_TIMEOUT", "%u", cfg.cc_recv_timeout);
 
 	tpl_addVar(vars, TPLADD, "STEALTH", (cfg.cc_stealth == 1) ? "checked" : "");
-
-	tpl_printf(vars, TPLADD, "NODEID", "%02X%02X%02X%02X%02X%02X%02X%02X",
-			   cfg.cc_fixed_nodeid[0], cfg.cc_fixed_nodeid[1], cfg.cc_fixed_nodeid[2], cfg.cc_fixed_nodeid[3],
-			   cfg.cc_fixed_nodeid[4], cfg.cc_fixed_nodeid[5], cfg.cc_fixed_nodeid[6], cfg.cc_fixed_nodeid[7]);
 
 	tpl_printf(vars, TPLADD, "TMP", "MINIMIZECARDSELECTED%d", cfg.cc_minimize_cards);
 	tpl_addVar(vars, TPLADD, tpl_getVar(vars, "TMP"), "selected");
@@ -1589,6 +1591,7 @@ static char *send_ncam_config_cccam(struct templatevars *vars, struct uriparams 
 		tpl_addVar(vars, TPLADD, "AUTOSIDBLOCK", (cfg.cc_autosidblock == 1) ? "checked" : "");
 
 	tpl_addVar(vars, TPLADDONCE, "CONFIG_CONTROL", tpl_getTpl(vars, "CONFIGCCCAMCTRL"));
+#endif
 
 	return tpl_getTpl(vars, "CONFIGCCCAM");
 }
