@@ -667,9 +667,9 @@ static void setActiveMenu(struct templatevars *vars, int8_t active)
 		else
 			{ tpl_addVar(vars, TPLADD, tpl_getVar(vars, "TMP"), "menu"); }
 	}
-	#ifdef WEBIF_LIVELOG
+#ifdef WEBIF_LIVELOG
 			tpl_addVar(vars, TPLADD, "LOGPAGEMENU", tpl_getTpl(vars, "LOGMENU"));
-	#endif
+#endif
 }
 
 /*
@@ -2235,12 +2235,12 @@ static char *send_ncam_reader(struct templatevars *vars, struct uriparams *param
 #ifdef CS_CACHEEX_AIO
 			if(rdr->cacheex.feature_bitfield)
 			{
-				if(feature_bitfield & 32)
-					{ tpl_addVar(vars, TPLADD, "CLIENTPROTOTITLE", webif_encode_value(vars, rdr->cacheex.aio_version, apicall)); }
-				else if(feature_bitfield)
-					{ tpl_addVar(vars, TPLADD, "CLIENTPROTOTITLE", "[cx-aio < 9.2.3]"); }
+				if(rdr->cacheex.feature_bitfield & 32)
+					tpl_addVar(vars, TPLADD, "CLIENTPROTOTITLE", rdr->cacheex.aio_version);
+				else if(cl->reader->cacheex.feature_bitfield)
+					tpl_addVar(vars, TPLADD, "CLIENTPROTOTITLE", "[cx-aio < 9.2.3]");
 				else
-					{ tpl_addVar(vars, TPLADD, "CLIENTPROTOTITLE", ""); }
+					tpl_addVar(vars, TPLADD, "CLIENTPROTOTITLE", "");
 			}
 #endif
 			if(rdr->enable)
@@ -4519,7 +4519,7 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 
 			if(cfg.http_showpicons)
 			{
-				char picon_name[32];
+				char picon_name[64];
 				if(cc->multics_mode > 1)
 				{
 					snprintf(picon_name, sizeof(picon_name) / sizeof(char) - 1, "%s_r_%s", proto, mcs_ver);
@@ -5236,16 +5236,16 @@ static char *send_ncam_user_config(struct templatevars *vars, struct uriparams *
 			}
 		}
 #ifdef CS_CACHEEX_AIO
+#if defined(MODULE_CAMD35) || defined (MODULE_CAMD35_TCP)
 		if(latestclient != NULL && ((latestclient->account && latestclient->account->cacheex.feature_bitfield) || latestclient->c35_extmode > 1))
+#else
 		if(latestclient != NULL && latestclient->account && latestclient->account->cacheex.feature_bitfield)
 #endif
 		{
 			char new_proto[64];
 			snprintf(new_proto, sizeof(new_proto), "%s (cx-aio)", proto);
 			webif_add_client_proto(vars, latestclient, new_proto, apicall);
-		}
-		else
-		{
+		} else {
 #endif
 		webif_add_client_proto(vars, latestclient, proto, apicall);
 #ifdef CS_CACHEEX_AIO

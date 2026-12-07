@@ -322,7 +322,7 @@ static bool cwcycle_check_cache(struct s_client *cl, ECM_REQUEST *er, CW *cw)
 	else
 	{
 #ifdef CS_CACHEEX_AIO
-		if(localgenerated)
+		if(!cw->localgenerated)
 		{
 #endif
 			cs_log_dbg(D_CWC, "cyclecheck [BAD CW Cycle] from Int. Cache detected.. {client %s, caid %04X, srvid %04X} [check_cache] -> skip cache answer", (cl ? cl->account->usr : "-"), er->caid, er->srvid);
@@ -388,7 +388,7 @@ struct ecm_request_t *check_cache(ECM_REQUEST *er, struct s_client *cl)
 
 #ifdef CS_CACHEEX_AIO
 		// client
-		if( cl && cl->account && !cw->localgenerated
+		if(cl && cl->account && !cw->localgenerated
 			&& !(chk_srvid_localgenerated_only_exception(er))) // service-based exception
 		{
 			bool lg_only = cl->account->cacheex.localgenerated_only;

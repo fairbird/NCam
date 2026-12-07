@@ -1407,7 +1407,7 @@ void distribute_ea(struct s_ecm_answer *ea)
 		cs_log_dbg(D_LB, "{client %s, caid %04X, prid %06X, srvid %04X} [distribute_ea] send ea (%s) by reader %s answering for client %s", (check_client(ea_temp->er->client) ? ea_temp->er->client->account->usr : "-"), ea_temp->er->caid, ea_temp->er->prid, ea_temp->er->srvid, ea->rc==E_FOUND?"OK":"NOK", ea_temp->reader->label, (check_client(ea->er->client) ? ea->er->client->account->usr : "-"));
 #ifdef CS_CACHEEX_AIO
 		if(ea->rc==E_FOUND && ea->localgenerated)
-			{ ea_temp->er->localgenerated = 1; }
+			ea_temp->er->localgenerated = 1;
 #endif
 		// e.g. we cannot send timeout, because "ea_temp->er->client" could wait/ask other readers! Simply set not_found if different from E_FOUND!
 		write_ecm_answer(ea_temp->reader, ea_temp->er, (ea->rc==E_FOUND? E_FOUND : E_NOTFOUND), ea->rcEx, ea->cw, NULL, ea->tier, &ea->cw_ex);
@@ -2802,7 +2802,7 @@ int32_t write_ecm_answer(struct s_reader *reader, ECM_REQUEST *er, int8_t rc, ui
 		if(reader && reader->ecm_log_enabled) write_ecm_cw_log(reader,er,cw);
 			reader->ecmsok++;
 #ifdef CS_CACHEEX_AIO
-			if(localgenerated)
+			if(ea->localgenerated)
 				reader->ecmsoklg++;
 #endif
 			reader->webif_ecmsok++;
@@ -2813,13 +2813,13 @@ int32_t write_ecm_answer(struct s_reader *reader, ECM_REQUEST *er, int8_t rc, ui
 				eacl->cwcacheexgot++;
 				cacheex_add_stats(eacl, ea->er->caid, ea->er->srvid, ea->er->prid, 1
 #ifdef CS_CACHEEX_AIO
-						, er->localgenerated);
+						, ea->localgenerated);
 #else
 						);
 #endif
 				first_client->cwcacheexgot++;
 #ifdef CS_CACHEEX_AIO
-				if(localgenerated)
+				if(ea->localgenerated)
 				{
 					eacl->cwcacheexgotlg++;
 					first_client->cwcacheexgotlg++;
@@ -2995,7 +2995,7 @@ void write_ecm_answer_fromcache(struct s_write_from_cache *wfc)
 	ecm = wfc->er_cache;
 #ifdef CS_CACHEEX_AIO
 	if(ecm->localgenerated || (ecm->cw_count >= 0x0F000000))
-		{ er->localgenerated = 1; }
+		er->localgenerated = 1;
 #endif
 	int8_t rc_orig = er->rc;
 
@@ -3041,7 +3041,7 @@ void write_ecm_answer_fromcache(struct s_write_from_cache *wfc)
 		{
 			cacheex_add_stats(er->client, er->caid, er->srvid, er->prid, 0
 #ifdef CS_CACHEEX_AIO
-					, ea->localgenerated);
+					, er->localgenerated);
 #else
 					);
 #endif
@@ -3051,7 +3051,7 @@ void write_ecm_answer_fromcache(struct s_write_from_cache *wfc)
 			first_client->cwcacheexpush++;
 
 #ifdef CS_CACHEEX_AIO
-			if(localgenerated)
+			if(er->localgenerated)
 			{
 				er->client->cwcacheexpushlg++;
 				if(er->client->account)
