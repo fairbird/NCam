@@ -588,7 +588,7 @@ static char *get_ecm_historystring(struct s_client *cl)
 		char *value, *dot = "";
 		int32_t ptr = cl->cwlastresptimes_last;
 
-		needed = CS_ECM_RINGBUFFER_MAX * 6; //5 digits + delimiter
+		needed = CS_ECM_RINGBUFFER_MAX * 12 + 1; //signed int + delimiter + NUL
 		if(!cs_malloc(&value, needed)) { return ""; }
 
 		k = ptr + 1;
@@ -599,12 +599,14 @@ static char *get_ecm_historystring(struct s_client *cl)
 			v = cl->cwlastresptimes[k].duration;
 			if(v > 0 && v < (int32_t)cfg.ctimeout * 5)
 			{
-				pos += snprintf(value + pos, needed - pos, "%s%d", dot, v);
+				int32_t written = snprintf(value + pos, (size_t)(needed - pos), "%s%d", dot, v);
+				if(written < 0 || written >= needed - pos) { break; }
+				pos += written;
 				dot = ",";
 			}
 			k++;
 		}
-		if(cs_strlen(value) == 0)
+		if(pos == 0)
 		{
 			NULLFREE(value);
 			return "";
@@ -627,7 +629,7 @@ static char *get_ecm_fullhistorystring(struct s_client *cl)
 		char *value, *dot = "";
 		int32_t ptr = cl->cwlastresptimes_last;
 
-		needed = CS_ECM_RINGBUFFER_MAX * 20; //5 digits + : + returncode(2) + : + time(10) + delimiter
+		needed = CS_ECM_RINGBUFFER_MAX * 40 + 1; //duration:rc:timestamp + delimiter + NUL
 		if(!cs_malloc(&value, needed)) { return ""; }
 
 		k = ptr + 1;
@@ -638,12 +640,19 @@ static char *get_ecm_fullhistorystring(struct s_client *cl)
 			v = cl->cwlastresptimes[k].duration;
 			if(v > 0 && v < (int32_t)cfg.ctimeout * 5)
 			{
-				pos += snprintf(value + pos, needed - pos, "%s%d:%d:%" PRId64, dot, cl->cwlastresptimes[k].duration, cl->cwlastresptimes[k].rc, (int64_t)cl->cwlastresptimes[k].timestamp);
+				int32_t written = snprintf(value + pos, (size_t)(needed - pos), "%s%d:%d:%" PRId64, dot, cl->cwlastresptimes[k].duration, cl->cwlastresptimes[k].rc, (int64_t)cl->cwlastresptimes[k].timestamp);
+				if(written < 0 || written >= needed - pos) { break; }
+				pos += written;
 				dot = ",";
 			}
 			k++;
 		}
 
+		if(pos == 0)
+		{
+			NULLFREE(value);
+			return "";
+		}
 		return (value);
 
 	}
@@ -1240,7 +1249,7 @@ static char *send_ncam_config_gbox(struct templatevars *vars, struct uriparams *
 {
 	uint8_t 	i=0;
 	char		local_gbox_save_gsms[2],local_gbox_msg_type[3], local_gbox_dest_peers[GBOX_MAX_DEST_PEERS*5], tmp_gbox_dest_peers[GBOX_MAX_DEST_PEERS*5] ;
-	int			n=0, len_gbox_save_gsms=0, len_gbox_msg_type=0, len_gbox_dest_peers=0, len_gbox_msg_txt=0;
+	int			n=0;
 	char		*ptr1, *saveptr1, *isbroadcast = NULL;
 	const char	*s;
 	uint16_t	gbox_dest_peers_tmp;
@@ -1255,17 +1264,12 @@ static char *send_ncam_config_gbox(struct templatevars *vars, struct uriparams *
 		if(!webif_deny_readonly(vars))
 		{
 			gbox_get_online_peers();
-			// init var
-			len_gbox_save_gsms=cs_strlen(getParam(params, "gbox_msg_type"));
-			len_gbox_msg_type=cs_strlen(getParam(params, "gbox_msg_type"));
-			len_gbox_msg_txt=cs_strlen(getParam(params, "gbox_msg_txt"));
-			if(len_gbox_msg_txt>GBOX_MAX_MSG_TXT) { len_gbox_msg_txt=GBOX_MAX_MSG_TXT; }
 			// retrieve value from Webif
-			cs_strncpy(local_gbox_save_gsms, getParam(params, "gbox_save_gsms"), len_gbox_save_gsms+1);
+			cs_strncpy(local_gbox_save_gsms, getParam(params, "gbox_save_gsms"), sizeof(local_gbox_save_gsms));
 			cfg.gbox_save_gsms=atoi(local_gbox_save_gsms);
-			cs_strncpy(local_gbox_msg_type, getParam(params, "gbox_msg_type"), len_gbox_msg_type+1);
+			cs_strncpy(local_gbox_msg_type, getParam(params, "gbox_msg_type"), sizeof(local_gbox_msg_type));
 			cfg.gbox_msg_type=atoi(local_gbox_msg_type);
-			cs_strncpy(cfg.gbox_msg_txt,getParam(params, "gbox_msg_txt"), len_gbox_msg_txt+1);
+			cs_strncpy(cfg.gbox_msg_txt,getParam(params, "gbox_msg_txt"), sizeof(cfg.gbox_msg_txt));
 		}
 	}
 	/*
@@ -1296,17 +1300,12 @@ static char *send_ncam_config_gbox(struct templatevars *vars, struct uriparams *
 	{
 		if(!webif_deny_readonly(vars))
 		{
-			// init var
-			len_gbox_msg_type=cs_strlen(getParam(params, "gbox_msg_type"));
-			len_gbox_dest_peers=cs_strlen(trim(getParam(params, "gbox_dest_peers")));
-			len_gbox_msg_txt=cs_strlen(getParam(params, "gbox_msg_txt"));
-			if(len_gbox_msg_txt>GBOX_MAX_MSG_TXT) { len_gbox_msg_txt=GBOX_MAX_MSG_TXT; }
 			// retrieve value from Webif
-			cs_strncpy(local_gbox_msg_type, getParam(params, "gbox_msg_type"), len_gbox_msg_type+1);
+			cs_strncpy(local_gbox_msg_type, getParam(params, "gbox_msg_type"), sizeof(local_gbox_msg_type));
 			cfg.gbox_msg_type=atoi(local_gbox_msg_type);
-			cs_strncpy(local_gbox_dest_peers, strtoupper(trim(getParam(params, "gbox_dest_peers"))), len_gbox_dest_peers+1);
-			cs_strncpy(tmp_gbox_dest_peers, strtoupper(trim(getParam(params, "gbox_dest_peers"))), len_gbox_dest_peers+1);
-			cs_strncpy(cfg.gbox_msg_txt,getParam(params, "gbox_msg_txt"), len_gbox_msg_txt+1);
+			cs_strncpy(local_gbox_dest_peers, strtoupper(trim(getParam(params, "gbox_dest_peers"))), sizeof(local_gbox_dest_peers));
+			cs_strncpy(tmp_gbox_dest_peers, local_gbox_dest_peers, sizeof(tmp_gbox_dest_peers));
+			cs_strncpy(cfg.gbox_msg_txt,getParam(params, "gbox_msg_txt"), sizeof(cfg.gbox_msg_txt));
 			n=0;
 			for (ptr1 = strtok_r(tmp_gbox_dest_peers, ",", &saveptr1); (ptr1); ptr1 = strtok_r(NULL, ",", &saveptr1))
 			{
@@ -1787,9 +1786,9 @@ static char *send_ncam_config_serial(struct templatevars *vars, struct uriparams
 
 	webif_save_config("serial", vars, params);
 
-	if(cfg.ser_device)
+	if(cfg.ser_device && cfg.ser_device[0])
 	{
-		char sdevice[cs_strlen(cfg.ser_device)];
+		char sdevice[cs_strlen(cfg.ser_device) + 1];
 		cs_strncpy(sdevice, cfg.ser_device, sizeof(sdevice));
 		char *ptr, *saveptr1 = NULL;
 		char delimiter[2];
@@ -3201,16 +3200,16 @@ static char *send_ncam_reader_config(struct templatevars *vars, struct uriparams
 		while(sidtab != NULL)
 		{
 			tpl_addVar(vars, TPLADD, "SIDLABEL", xml_encode(vars, sidtab->label));
-			if(rdr->sidtabs.ok & ((SIDTABBITS)1 << i)) { tpl_addVar(vars, TPLADD, "CHECKED", "checked"); }
+			if(i < MAX_SIDBITS && (rdr->sidtabs.ok & ((SIDTABBITS)1 << i))) { tpl_addVar(vars, TPLADD, "CHECKED", "checked"); }
 			else { tpl_addVar(vars, TPLADD, "CHECKED", ""); }
 			tpl_addVar(vars, TPLAPPEND, "SIDS", tpl_getTpl(vars, "READERCONFIGSIDOKBIT"));
-			if(rdr->sidtabs.no & ((SIDTABBITS)1 << i)) { tpl_addVar(vars, TPLADD, "CHECKED", "checked"); }
+			if(i < MAX_SIDBITS && (rdr->sidtabs.no & ((SIDTABBITS)1 << i))) { tpl_addVar(vars, TPLADD, "CHECKED", "checked"); }
 			else { tpl_addVar(vars, TPLADD, "CHECKED", ""); }
 			tpl_addVar(vars, TPLAPPEND, "SIDS", tpl_getTpl(vars, "READERCONFIGSIDNOBIT"));
-			if(rdr->lb_sidtabs.ok & ((SIDTABBITS)1 << i)) { tpl_addVar(vars, TPLADD, "CHECKED", "checked"); }
+			if(i < MAX_SIDBITS && (rdr->lb_sidtabs.ok & ((SIDTABBITS)1 << i))) { tpl_addVar(vars, TPLADD, "CHECKED", "checked"); }
 			else { tpl_addVar(vars, TPLADD, "CHECKED", ""); }
 			tpl_addVar(vars, TPLAPPEND, "SIDS", tpl_getTpl(vars, "READERCONFIGSIDLBOKBIT"));
-			if(rdr->lb_prio_sidtabs.ok & ((SIDTABBITS)1 << i)) { tpl_addVar(vars, TPLADD, "CHECKED", "checked"); }
+			if(i < MAX_SIDBITS && (rdr->lb_prio_sidtabs.ok & ((SIDTABBITS)1 << i))) { tpl_addVar(vars, TPLADD, "CHECKED", "checked"); }
 			else { tpl_addVar(vars, TPLADD, "CHECKED", ""); }
 			tpl_addVar(vars, TPLAPPEND, "SIDS", tpl_getTpl(vars, "READERCONFIGSIDLBPRIOOKBIT"));
 			sidtab = sidtab->next;
@@ -3623,13 +3622,16 @@ static char *send_ncam_reader_stats(struct templatevars *vars, struct uriparams 
 		int32_t retval = 0;
 		if(cs_strlen(rcs) > 0)
 		{
-			int8_t rc;
-			rc = atoi(rcs);
-			retval = clean_stat_by_rc(rdr, rc, 0);
-			cs_log("Reader %s stats %d %s entr%s deleted by WebIF from %s",
-				   rdr->label, retval, stxt[rc],
-				   retval == 1 ? "y" : "ies",
-				   cs_inet_ntoa(GET_IP()));
+			int32_t rc_val = atoi(rcs);
+			if(rc_val >= 0 && rc_val < (int32_t)ARRAY_SIZE(stxt))
+			{
+				int8_t rc = (int8_t)rc_val;
+				retval = clean_stat_by_rc(rdr, rc, 0);
+				cs_log("Reader %s stats %d %s entr%s deleted by WebIF from %s",
+				   	rdr->label, retval, stxt[rc],
+				   	retval == 1 ? "y" : "ies",
+				   	cs_inet_ntoa(GET_IP()));
+			}
 		}
 		else
 		{
@@ -3645,13 +3647,15 @@ static char *send_ncam_reader_stats(struct templatevars *vars, struct uriparams 
 		if(cs_strlen(record) > 0)
 		{
 			int32_t retval = 0;
-			uint32_t caid, provid, sid, cid, len;
-			sscanf(record, "%4x@%6x:%4x:%4x:%4x", &caid, &provid, &sid, &cid, &len);
-			retval = clean_stat_by_id(rdr, caid, provid, sid, cid, len);
-			cs_log("Reader %s stats %d entr%s deleted by WebIF from %s",
-				   rdr->label, retval,
-				   retval == 1 ? "y" : "ies",
-				   cs_inet_ntoa(GET_IP()));
+			uint32_t caid = 0, provid = 0, sid = 0, cid = 0, len = 0;
+			if(sscanf(record, "%4x@%6x:%4x:%4x:%4x", &caid, &provid, &sid, &cid, &len) == 5)
+			{
+				retval = clean_stat_by_id(rdr, caid, provid, sid, cid, len);
+				cs_log("Reader %s stats %d entr%s deleted by WebIF from %s",
+					   rdr->label, retval,
+					   retval == 1 ? "y" : "ies",
+					   cs_inet_ntoa(GET_IP()));
+			}
 		}
 	}
 
@@ -3784,12 +3788,13 @@ static char *send_ncam_reader_stats(struct templatevars *vars, struct uriparams 
 				struct tm lt;
 				localtime_r(&s->last_received.time, &lt); // fixme we need walltime!
 				ecmcount += s->ecm_count;
+				const char *rc_txt = (s->rc >= 0 && s->rc < (int8_t)ARRAY_SIZE(stxt)) ? stxt[s->rc] : "unknown";
 				if(!apicall)
 				{
 					tpl_printf(vars, TPLADD, "CHANNEL", "%04X@%06X:%04X:%04X", s->caid, s->prid, s->srvid, s->chid);
 					tpl_addVar(vars, TPLADD, "CHANNELNAME", xml_encode(vars, get_servicename(cur_client(), s->srvid, s->prid, s->caid, channame, sizeof(channame))));
 					tpl_printf(vars, TPLADD, "ECMLEN", "%04hX", s->ecmlen);
-					tpl_addVar(vars, TPLADD, "RC", stxt[s->rc]);
+					tpl_addVar(vars, TPLADD, "RC", rc_txt);
 					tpl_printf(vars, TPLADD, "TIME", PRINTF_LOCAL_D " ms", s->time_avg);
 					if(s->time_stat[s->time_idx])
 						{ tpl_printf(vars, TPLADD, "TIMELAST", PRINTF_LOCAL_D " ms", s->time_stat[s->time_idx]); }
@@ -3817,7 +3822,7 @@ static char *send_ncam_reader_stats(struct templatevars *vars, struct uriparams 
 					tpl_printf(vars, TPLADD, "ECMTIME", PRINTF_LOCAL_D, s->time_avg);
 					tpl_printf(vars, TPLADD, "ECMTIMELAST", PRINTF_LOCAL_D, s->time_stat[s->time_idx]);
 					tpl_printf(vars, TPLADD, "ECMRC", "%d", s->rc);
-					tpl_addVar(vars, TPLADD, "ECMRCS", stxt[s->rc]);
+					tpl_addVar(vars, TPLADD, "ECMRCS", rc_txt);
 					if(s->last_received.time)
 					{
 						char tbuffer [30];
@@ -4098,10 +4103,10 @@ static char *send_ncam_user_config_edit(struct templatevars *vars, struct uripar
 		while(sidtab != NULL)
 		{
 			tpl_addVar(vars, TPLADD, "SIDLABEL", xml_encode(vars, sidtab->label));
-			if(account->sidtabs.ok & ((SIDTABBITS)1 << i)) { tpl_addVar(vars, TPLADD, "CHECKED", "checked"); }
+			if(i < MAX_SIDBITS && (account->sidtabs.ok & ((SIDTABBITS)1 << i))) { tpl_addVar(vars, TPLADD, "CHECKED", "checked"); }
 			else { tpl_addVar(vars, TPLADD, "CHECKED", ""); }
 			tpl_addVar(vars, TPLAPPEND, "SIDS", tpl_getTpl(vars, "USEREDITSIDOKBIT"));
-			if(account->sidtabs.no & ((SIDTABBITS)1 << i)) { tpl_addVar(vars, TPLADD, "CHECKED", "checked"); }
+			if(i < MAX_SIDBITS && (account->sidtabs.no & ((SIDTABBITS)1 << i))) { tpl_addVar(vars, TPLADD, "CHECKED", "checked"); }
 			else { tpl_addVar(vars, TPLADD, "CHECKED", ""); }
 			tpl_addVar(vars, TPLAPPEND, "SIDS", tpl_getTpl(vars, "USEREDITSIDNOBIT"));
 			sidtab = sidtab->next;
@@ -5356,6 +5361,7 @@ static void print_cards(struct templatevars *vars, struct uriparams *params, str
 		char *provider = "";
 
 		// @todo alno: sort by click, 0=ascending, 1=descending (maybe two buttons or reverse on second click)
+		if(offset < 0) { offset = 0; }
 		for(i = offset; i < cardsize; ++i)
 		{
 			card = cardarray[i];
@@ -5581,6 +5587,7 @@ static char *send_ncam_entitlement(struct templatevars *vars, struct uriparams *
 			}
 
 			int32_t offset = atoi(getParam(params, "offset")); //should be 0 if parameter is missed on very first call
+			if(offset < 0) { offset = 0; }
 			int32_t cardsize;
 #ifdef MODULE_CCCSHARE
 			if(show_global_list)
@@ -6478,11 +6485,15 @@ static char *send_ncam_status(struct templatevars * vars, struct uriparams * par
 							{
 #ifdef WITH_LB
 								tpl_addVar(vars, TPLADD, "LBLVALUE", xml_encode(vars, cl->lastreader));
-								if(strstr(cl->lastreader, " (cache)"))
+								char *cache_suffix = strstr(cl->lastreader, " (cache)");
+								if(cache_suffix)
 								{
-									char lastreader_tmp[cs_strlen(cl->lastreader) - 8];
+									char lastreader_tmp[sizeof(cl->lastreader)];
+									size_t prefix_len = (size_t)(cache_suffix - cl->lastreader);
+									if(prefix_len >= sizeof(lastreader_tmp)) { prefix_len = sizeof(lastreader_tmp) - 1; }
+									memcpy(lastreader_tmp, cl->lastreader, prefix_len);
+									lastreader_tmp[prefix_len] = '\0';
 									tpl_addVar(vars, TPLADD, "CLIENTLBVALUE", tpl_getVar(vars, "LBLRPSTRVALUE"));
-									cs_strncpy(lastreader_tmp, cl->lastreader, sizeof(lastreader_tmp));
 									tpl_addVar(vars, TPLADD, "LBLVALUEENC", urlencode(vars, lastreader_tmp));
 									tpl_addVar(vars, TPLADD, "LBLVALUETITLE", xml_encode(vars, lastreader_tmp));
 								}
@@ -6614,6 +6625,9 @@ static char *send_ncam_status(struct templatevars * vars, struct uriparams * par
 					{
 						struct s_reader *rdr = cl->reader;
 						char *txt = "OK";
+#ifdef MODULE_GBOX
+						char gbx_txt[45];
+#endif
 						if(!rdr && (cl->typ == 'r' || cl->typ == 'p')) { txt = "UNKNOWN"; }
 
 						else if(cl->typ == 'r' || cl->typ == 'p')  //reader or proxy
@@ -6676,9 +6690,10 @@ static char *send_ncam_status(struct templatevars * vars, struct uriparams * par
 							}
 #ifdef MODULE_GBOX
 							if(rdr->typ == R_GBOX)
+							{
+								struct gbox_peer *peer = cl->gbox;
+								if(peer)
 								{
-									struct gbox_peer *peer = cl->gbox;
-									char gbx_txt[45];
 									memset(gbx_txt, 0, sizeof(gbx_txt));
 									if(!strcmp(txt, "OFFLINE"))
 									{
@@ -6690,6 +6705,7 @@ static char *send_ncam_status(struct templatevars * vars, struct uriparams * par
 									}
 									txt = gbx_txt;
 								}
+							}
 #endif
 						}
 
@@ -7300,12 +7316,14 @@ static void delete_from_SIDTABBITS(SIDTABBITS * orgsidtab, int32_t position, int
 	{
 		int32_t i;
 		SIDTABBITS newsidtab = 0;
-		for(i = 0; i < position; ++i)
+		int32_t max_pos = (position < MAX_SIDBITS) ? position : MAX_SIDBITS;
+		int32_t max_len = (sidtablength < MAX_SIDBITS - 1) ? sidtablength : (MAX_SIDBITS - 1);
+		for(i = 0; i < max_pos; ++i)
 		{
 			if(*orgsidtab & ((SIDTABBITS)1 << i))
 				{ newsidtab |= ((SIDTABBITS)1 << i); }
 		}
-		for(; i < sidtablength; ++i)
+		for(; i < max_len; ++i)
 		{
 			if(*orgsidtab & ((SIDTABBITS)1 << (i + 1)))
 				{ newsidtab |= ((SIDTABBITS)1 << i); }
@@ -8227,6 +8245,7 @@ static char *send_ncam_files(struct templatevars * vars, struct uriparams * para
 		config_files[5].menu_id = MNU_CFG_FSRVID;
 	}
 
+	config_files[8].file = "";
 	if(cfg.http_css)
 	{
 		if(strchr(cfg.http_css,'/'))
@@ -8690,7 +8709,17 @@ static bool process_emm_file(struct templatevars * vars, struct s_reader * rdr, 
 					if(len > (sizeof(emmhex) * 2) ||
 							key_atob_l(line, emmhex, len))
 					{
-						errsize += snprintf(numerrl + errsize, sizeof(numerrl) - errsize, "%d, ", rlines);
+						if(errsize < sizeof(numerrl) - 1)
+						{
+							int32_t written = snprintf(numerrl + errsize, sizeof(numerrl) - errsize, "%d, ", rlines);
+							if(written > 0)
+							{
+								if((size_t)written >= sizeof(numerrl) - errsize)
+									{ errsize = sizeof(numerrl) - 1; }
+								else
+									{ errsize += (uint32_t)written; }
+							}
+						}
 						continue;
 					}
 					len /= 2;
@@ -9818,6 +9847,7 @@ static char *send_ncam_ghttp(struct templatevars * vars, struct uriparams * para
 			int32_t len = b64decode((uint8_t *)token);
 			if(len > 0)
 			{
+				token[len] = '\0';
 				struct uriparams tokenprms;
 				tokenprms.paramcount = 0;
 				parseParams(&tokenprms, token);
