@@ -133,11 +133,23 @@ void init_noncelocks(void)
 	}
 }
 
+/* Checks that s is a NUL-terminated hexadecimal string of exact length expected_len. */
+static bool is_hex_string(const char *s, size_t expected_len)
+{
+	if(!s) { return false; }
+	size_t i;
+	for(i = 0; i < expected_len; ++i)
+	{
+		if(!isxdigit((unsigned char)s[i])) { return false; }
+	}
+	return s[expected_len] == '\0';
+}
+
 /* Calculates the currently valid nonce value and copies it to result. Please note that nonce (may be NULL), opaque and result needs to be at least (MD5_DIGEST_LENGTH * 2) + 1 large. */
 void calculate_nonce(char *nonce, char *result, char *opaque)
 {
 	struct s_nonce *noncelist, *prev, *foundnonce = NULL, *foundopaque = NULL, *foundexpired = NULL;
-	int32_t bucket = opaque[0] % AUTHNONCEHASHBUCKETS;
+	int32_t bucket = (unsigned char)opaque[0] % AUTHNONCEHASHBUCKETS;
 	time_t now = time(NULL);
 	cs_writelock(__func__, &nonce_lock[bucket]);
 	for(noncelist = nonce_first[bucket], prev = NULL; noncelist; prev = noncelist, noncelist = noncelist->next)
@@ -320,7 +332,7 @@ int32_t check_auth(char *authstring, char *method, char *path, IN_ADDR_T addr, c
 
 		if(strcmp(A3, authresponse) == 0)
 		{
-			if(cs_strlen(opaque) != MD5_DIGEST_LENGTH * 2) { calculate_opaque(addr, opaque); }
+			if(!is_hex_string(opaque, MD5_DIGEST_LENGTH * 2)) { calculate_opaque(addr, opaque); }
 			calculate_nonce(authnonce, expectednonce, opaque);
 			if(strcmp(expectednonce, authnonce) == 0) { authok = 1; }
 			else

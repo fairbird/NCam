@@ -224,8 +224,12 @@ static char *tpl_addTmp(struct templatevars *vars, char *value)
 	if(value == NULL) { return ""; }
 	if((*vars).tmpalloc <= (*vars).tmpcnt)
 	{
-		if(!cs_realloc(&(*vars).tmp, (*vars).tmpalloc * 2 * sizeof(char **))) { return value; }
-		(*vars).tmpalloc = (*vars).tmpcnt * 2;
+		if((*vars).tmpalloc > UINT32_MAX / 2) { return value; }
+		uint32_t newalloc = (*vars).tmpalloc ? (*vars).tmpalloc * 2 : 64;
+		char **new_tmp = realloc((*vars).tmp, newalloc * sizeof(*new_tmp));
+		if(!new_tmp) { return value; }
+		(*vars).tmp = new_tmp;
+		(*vars).tmpalloc = newalloc;
 	}
 	(*vars).tmp[(*vars).tmpcnt] = value;
 	(*vars).tmpcnt++;
@@ -238,7 +242,7 @@ static char *tpl_addTmp(struct templatevars *vars, char *value)
 	 free/realloc on this as it will be automatically cleaned!)*/
 void tpl_printf(struct templatevars *vars, uint8_t addmode, const char *varname, const char *fmtstring, ...)
 {
-	uint32_t needed;
+	int needed;
 	char test[1];
 	va_list argptr;
 
@@ -246,10 +250,12 @@ void tpl_printf(struct templatevars *vars, uint8_t addmode, const char *varname,
 	needed = vsnprintf(test, 1, fmtstring, argptr);
 	va_end(argptr);
 
+	if(needed < 0) { return; }
+
 	char *result;
-	if(!cs_malloc(&result, needed + 1)) { return; }
+	if(!cs_malloc(&result, (size_t)needed + 1)) { return; }
 	va_start(argptr, fmtstring);
-	vsnprintf(result, needed + 1, fmtstring, argptr);
+	vsnprintf(result, (size_t)needed + 1, fmtstring, argptr);
 	va_end(argptr);
 
 	if(varname == NULL) { tpl_addTmp(vars, result); }
@@ -424,18 +430,24 @@ char *tpl_getUnparsedTpl(const char *name, int8_t removeHeader, const char *subd
 		{
 			FILE *fp;
 			char buffer[1025];
-			memset(buffer, 0, sizeof(buffer));
 			int32_t readen, allocated = 1025, offset, size = 0;
-			if(!cs_malloc(&result, allocated)) { return NULL; }
+			bool checked_header = false;
 			if((fp = fopen(path, "r")) != NULL)
 			{
+				if(!cs_malloc(&result, allocated))
+				{
+					fclose(fp);
+					return NULL;
+				}
 				// Use as read size sizeof(buffer) - 1 to ensure that buffer is
 				// zero terminated otherwise strstr can segfault!
 				while((readen = fread(buffer, 1, sizeof(buffer) - 1, fp)) > 0)
 				{
+					buffer[readen] = '\0';
 					offset = 0;
-					if(size == 0 && removeHeader)
+					if(!checked_header && removeHeader)
 					{
+						checked_header = true;
 						/* Remove version string from output and check if it is valid for output */
 						char *pch1 = strstr(buffer, "<!--NCam");
 						if(pch1 != NULL)
@@ -443,12 +455,16 @@ char *tpl_getUnparsedTpl(const char *name, int8_t removeHeader, const char *subd
 							char *pch2 = strstr(pch1, "-->");
 							if(pch2 != NULL)
 							{
-								offset = pch2 - buffer + 4;
-								readen -= offset;
+								offset = (int32_t)(pch2 - buffer) + 3;
+								if(offset < readen && buffer[offset] == '\r') { offset++; }
+								if(offset < readen && buffer[offset] == '\n') { offset++; }
+								readen = (offset < readen) ? (readen - offset) : 0;
 								pch2[0] = '\0';
-								char *ptr1, *ptr2, *saveptr1 = NULL, *saveptr2 = NULL;
-								for(i = 0, ptr1 = strtok_r(pch1 + 10, ";", &saveptr1); (ptr1) && i < 4 ; ptr1 = strtok_r(NULL, ";", &saveptr1), i++)
+								if(pch2 > pch1 + 9 && pch1[9] == ';')
 								{
+									char *ptr1, *ptr2, *saveptr1 = NULL, *saveptr2 = NULL;
+									for(i = 0, ptr1 = strtok_r(pch1 + 10, ";", &saveptr1); (ptr1) && i < 4 ; ptr1 = strtok_r(NULL, ";", &saveptr1), i++)
+									{
 									if(i == 3 && cs_strlen(ptr1) > 2)
 									{
 										int8_t ok = 0;
@@ -533,19 +549,26 @@ char *tpl_getUnparsedTpl(const char *name, int8_t removeHeader, const char *subd
 											return result;
 										}
 										break;
-									} // if
-								} // for
+										} // if
+									} // for
+								} // if
 							} // if
 						} // if
 					} // if
+					if(readen == 0) { continue; }
 					if(allocated < size + readen + 1)
 					{
-						allocated += size + 1024;
-						if(!cs_realloc(&result, allocated))
+						int32_t new_allocated = allocated + size + 1024;
+						if(new_allocated < size + readen + 1) { new_allocated = size + readen + 1; }
+						char *new_result = realloc(result, (size_t)new_allocated);
+						if(!new_result)
 						{
+							NULLFREE(result);
 							fclose(fp);
 							return NULL;
 						}
+						result = new_result;
+						allocated = new_allocated;
 					}
 					memcpy(result + size, buffer + offset, readen);
 					size += readen;
@@ -581,11 +604,11 @@ char *tpl_getUnparsedTpl(const char *name, int8_t removeHeader, const char *subd
 	return result;
 }
 
-/* Returns the specified template with all variables/other templates replaced or an
-	 empty string if the template doesn't exist. Do not free the result yourself, it
-	 will get automatically cleaned up! */
-char *tpl_getTpl(struct templatevars *vars, const char *name)
+#define TPL_MAX_RECURSION_DEPTH 16
+
+static char *tpl_getTpl_depth(struct templatevars *vars, const char *name, int32_t depth)
 {
+	if(depth >= TPL_MAX_RECURSION_DEPTH) { return ""; }
 	char *tplorg = tpl_getUnparsedTpl(name, 1, tpl_getVar(vars, "SUBDIR"));
 	if(!tplorg) { return ""; }
 	char *tplend = tplorg + cs_strlen(tplorg);
@@ -615,7 +638,7 @@ char *tpl_getTpl(struct templatevars *vars, const char *name)
 				if(strncmp(varname, "TPL", 3) == 0)
 				{
 					if((*vars).messages > 0 || strncmp(varname, "TPLMESSAGE", 10) != 0)
-						{ pch2 = tpl_getTpl(vars, varname + 3); }
+						{ pch2 = tpl_getTpl_depth(vars, varname + 3, depth + 1); }
 					else { pch2 = ""; }
 				}
 				else
@@ -627,37 +650,50 @@ char *tpl_getTpl(struct templatevars *vars, const char *name)
 				{
 					size_t needed = tmp + respos + 256;
 					allocated = (allocated * 2 > needed) ? (allocated * 2) : needed;
-					if(!cs_realloc(&result, allocated))
+					char *new_result = realloc(result, allocated);
+					if(!new_result)
 					{
+						NULLFREE(result);
 						NULLFREE(tplorg);
 						return "";
 					}
+					result = new_result;
 				}
 				memcpy(result + respos, pch2, tmp);
 				respos += tmp;
 				tpl = pch + 2;
+				continue;
 			}
 		}
-		else
+
+		if(respos + 2 >= allocated)
 		{
-			if(respos + 2 >= allocated)
+			allocated = (allocated * 2 > respos + 256) ? (allocated * 2) : (respos + 256);
+			char *new_result = realloc(result, allocated);
+			if(!new_result)
 			{
-				allocated = (allocated * 2 > respos + 256) ? (allocated * 2) : (respos + 256);
-				if(!cs_realloc(&result, allocated))
-				{
-					NULLFREE(tplorg);
-					return "";
-				}
+				NULLFREE(result);
+				NULLFREE(tplorg);
+				return "";
 			}
-			result[respos] = tpl[0];
-			++respos;
-			++tpl;
+			result = new_result;
 		}
+		result[respos] = tpl[0];
+		++respos;
+		++tpl;
 	}
 	NULLFREE(tplorg);
 	result[respos] = '\0';
 	tpl_addTmp(vars, result);
 	return result;
+}
+
+/* Returns the specified template with all variables/other templates replaced or an
+	 empty string if the template doesn't exist. Do not free the result yourself, it
+	 will get automatically cleaned up! */
+char *tpl_getTpl(struct templatevars *vars, const char *name)
+{
+	return tpl_getTpl_depth(vars, name, 0);
 }
 
 /* Saves all templates to the specified paths. Existing files will be overwritten! */
@@ -697,6 +733,7 @@ void tpl_checkOneDirDiskRevisions(const char *subdir)
 		{
 			int8_t error = 1;
 			char *tplorg = tpl_getUnparsedTpl(tpl->tpl_name, 0, subdir);
+			if(!tplorg) { continue; }
 			unsigned long checksum = 0, curchecksum = crc32(0L, (uint8_t *)tpl->tpl_data, tpl->tpl_data_len);
 			char *ifdefs = "", *pch1 = strstr(tplorg, "<!--NCam");
 			if(pch1 != NULL)
@@ -706,14 +743,17 @@ void tpl_checkOneDirDiskRevisions(const char *subdir)
 				if(pch2 != NULL)
 				{
 					pch2[0] = '\0';
-					int32_t j;
-					char *ptr1, *saveptr1 = NULL;
-					for(j = 0, ptr1 = strtok_r(pch1 + 10, ";", &saveptr1); (ptr1) && j < 4 ; ptr1 = strtok_r(NULL, ";", &saveptr1), j++)
+					if(pch2 > pch1 + 9 && pch1[9] == ';')
 					{
-						if(j == 0) { checksum = strtoul(ptr1, NULL, 10); }
-						else if(j == 1) { version = ptr1; }
-						else if(j == 2) { revision = ptr1; }
-						else if(j == 3) { ifdefs = ptr1; }
+						int32_t j;
+						char *ptr1, *saveptr1 = NULL;
+						for(j = 0, ptr1 = strtok_r(pch1 + 10, ";", &saveptr1); (ptr1) && j < 4 ; ptr1 = strtok_r(NULL, ";", &saveptr1), j++)
+						{
+							if(j == 0) { checksum = strtoul(ptr1, NULL, 10); }
+							else if(j == 1) { version = ptr1; }
+							else if(j == 2) { revision = ptr1; }
+							else if(j == 3) { ifdefs = ptr1; }
+						}
 					}
 				}
 				if(checksum != curchecksum)

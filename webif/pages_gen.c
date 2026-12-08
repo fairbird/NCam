@@ -98,11 +98,23 @@ static void readfile(const char *filename, uint8_t **data, size_t *data_len)
 	if(fd < 0)
 		{ die("open(%s): %s\n", filename, strerror(errno)); }
 	*data_len = sb.st_size;
-	*data = malloc(*data_len);
+	*data = malloc(*data_len + 1);
 	if(!*data)
-		{ die("%s(%s): can't alloc %zd bytes\n", __func__, filename, *data_len); }
-	if(read(fd, *data, *data_len) < 0)
-		{ die("read(%d, %zd): %s\n", fd, *data_len, strerror(errno)); }
+		{ die("%s(%s): can't alloc %zd bytes\n", __func__, filename, *data_len + 1); }
+	size_t total = 0;
+	while(total < *data_len)
+	{
+		ssize_t r = read(fd, *data + total, *data_len - total);
+		if(r < 0)
+		{
+			if(errno == EINTR) { continue; }
+			die("read(%d, %zd): %s\n", fd, *data_len, strerror(errno));
+		}
+		if(r == 0) { break; }
+		total += (size_t)r;
+	}
+	*data_len = total;
+	(*data)[total] = '\0';
 	close(fd);
 }
 
@@ -158,10 +170,10 @@ static void parse_index_file(char *filename)
 		{
 			while(line[pos] == ' ' || line[pos] == '\t')  // Skip white space
 				{ pos++; }
-			if(line[pos] == '\n')
+			if(line[pos] == '\n' || line[pos] == '\r' || line[pos] == '\0')
 				{ break; }
 			int start = pos;
-			while(line[pos] != ' ' && line[pos] != '\t' && line[pos] != '\n')  // Data
+			while(line[pos] != ' ' && line[pos] != '\t' && line[pos] != '\n' && line[pos] != '\r' && line[pos] != '\0')  // Data
 				{ pos++; }
 			switch(++field)
 			{
@@ -226,6 +238,7 @@ static void parse_index_file(char *filename)
 		}
 	}
 	fclose(f);
+	free(is_defined);
 }
 
 static void print_template(int tpl_idx)

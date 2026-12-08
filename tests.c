@@ -20,6 +20,10 @@
 #include "cscrypt/rc6.h"
 #include "cscrypt/bn.h"
 #include "ncam-aes.h"
+#ifdef WEBIF
+#include "module-webif-lib.h"
+#include "module-webif-tpl.h"
+#endif
 
 struct test_vec
 {
@@ -1412,6 +1416,253 @@ static int run_crypto_tests(void)
 	failures += run_bn_extra_tests();
 	return failures;
 }
+#ifdef WEBIF
+static bool webif_test_write_file(const char *dir, const char *filename, const char *content, size_t len)
+{
+	char path[256];
+	int n = snprintf(path, sizeof(path), "%s/%s", dir, filename);
+	if(n < 0 || (size_t)n >= sizeof(path)) { return false; }
+	FILE *fp = fopen(path, "wb");
+	if(!fp) { return false; }
+	bool ok = (len == 0) || (fwrite(content, 1, len, fp) == len);
+	fclose(fp);
+	return ok;
+}
+
+static void webif_test_remove_file(const char *dir, const char *filename)
+{
+	char path[256];
+	int n = snprintf(path, sizeof(path), "%s/%s", dir, filename);
+	if(n > 0 && (size_t)n < sizeof(path)) { unlink(path); }
+}
+
+static int run_webif_safety_tests(void)
+{
+	int failures = 0;
+
+	printf("WebIF auth nonce bucket and opaque validation\n");
+	init_noncelocks();
+	{
+		char bad_opaque[(MD5_DIGEST_LENGTH * 2) + 1];
+		char nonce_out[(MD5_DIGEST_LENGTH * 2) + 1];
+		memset(bad_opaque, 'a', MD5_DIGEST_LENGTH * 2);
+		bad_opaque[MD5_DIGEST_LENGTH * 2] = '\0';
+		bad_opaque[0] = (char)0x81;
+		memset(nonce_out, 0, sizeof(nonce_out));
+
+		calculate_nonce(NULL, nonce_out, bad_opaque);
+		if(cs_strlen(nonce_out) != MD5_DIGEST_LENGTH * 2)
+		{
+			printf(" FAIL: calculate_nonce failed for high-bit opaque\n");
+			failures++;
+		}
+
+		/* Verify check_auth replaces non-hex high-bit opaque with valid hex */
+		char *orig_user = cfg.http_user;
+		char *orig_pwd = cfg.http_pwd;
+		cfg.http_user = "testuser";
+		cfg.http_pwd = "testpass";
+
+		const char *method = "GET";
+		const char *uri = "/status.html";
+		const char *cnonce = "0123456789abcdef";
+		const char *nc = "00000001";
+		uint8_t md5tmp[MD5_DIGEST_LENGTH];
+		char a1[(MD5_DIGEST_LENGTH * 2) + 1];
+		char a2[(MD5_DIGEST_LENGTH * 2) + 1];
+		char resp[(MD5_DIGEST_LENGTH * 2) + 1];
+		char buf[256];
+
+		snprintf(buf, sizeof(buf), "%s:%s:%s", cfg.http_user, AUTHREALM, cfg.http_pwd);
+		char_to_hex(MD5((uint8_t *)buf, cs_strlen(buf), md5tmp), MD5_DIGEST_LENGTH, (uint8_t *)a1);
+		snprintf(buf, sizeof(buf), "%s:%s", method, uri);
+		char_to_hex(MD5((uint8_t *)buf, cs_strlen(buf), md5tmp), MD5_DIGEST_LENGTH, (uint8_t *)a2);
+		snprintf(buf, sizeof(buf), "%s:%s:%s:%s:auth:%s", a1, nonce_out, nc, cnonce, a2);
+		char_to_hex(MD5((uint8_t *)buf, cs_strlen(buf), md5tmp), MD5_DIGEST_LENGTH, (uint8_t *)resp);
+
+		char authhdr[512];
+		snprintf(authhdr, sizeof(authhdr),
+			"Authorization: Digest username=\"%s\", realm=\"%s\", nonce=\"%s\", uri=\"%s\", response=\"%s\", qop=auth, nc=%s, cnonce=\"%s\", opaque=\"%s\"",
+			cfg.http_user, AUTHREALM, nonce_out, uri, resp, nc, cnonce, bad_opaque);
+
+		char expectednonce[(MD5_DIGEST_LENGTH * 2) + 1];
+		char out_opaque[(MD5_DIGEST_LENGTH * 2) + 1];
+		IN_ADDR_T addr;
+		memset(&addr, 0, sizeof(addr));
+		int32_t rc = check_auth(authhdr, (char *)method, (char *)uri, addr, expectednonce, out_opaque);
+
+		cfg.http_user = orig_user;
+		cfg.http_pwd = orig_pwd;
+
+		bool opaque_hex_ok = (cs_strlen(out_opaque) == MD5_DIGEST_LENGTH * 2);
+		for(size_t i = 0; opaque_hex_ok && i < MD5_DIGEST_LENGTH * 2; ++i)
+		{
+			if(!isxdigit((unsigned char)out_opaque[i])) { opaque_hex_ok = false; }
+		}
+		if(rc == 0 || !opaque_hex_ok)
+		{
+			printf(" FAIL: check_auth rc=%d opaque_hex_ok=%d\n", rc, opaque_hex_ok);
+			failures++;
+		}
+	}
+
+	printf("WebIF template header stripping, loop termination, and recursion limits\n");
+	{
+		char tmpdir[] = "/tmp/ncam_webif_test_XXXXXX";
+		if(!mkdtemp(tmpdir))
+		{
+			printf(" FAIL: mkdtemp failed\n");
+			return failures + 1;
+		}
+		char *orig_tpl = cfg.http_tpl;
+		cfg.http_tpl = tmpdir;
+
+		/* 1. Header at EOF with no trailing newline (previously negative memcpy) */
+		const char hdr_only[] = "<!--Nam;12345;1.20;WITH_LB-->";
+		if(webif_test_write_file(tmpdir, "T_HDR_EOF.tpl", hdr_only, sizeof(hdr_only) - 1))
+		{
+			char *raw = tpl_getUnparsedTpl("T_HDR_EOF", 1, "");
+			if(!raw || raw[0] != '\0')
+			{
+				printf(" FAIL: T_HDR_EOF expected empty string, got \"%s\"\n", raw ? raw : "(null)");
+				failures++;
+			}
+			NULLFREE(raw);
+		}
+		else { failures++; }
+
+		/* 2. Short header without semicolon (previously read past NUL in strtok_r) */
+		const char hdr_short[] = "<!--NCam-->body";
+		if(webif_test_write_file(tmpdir, "T_HDR_SHORT.tpl", hdr_short, sizeof(hdr_short) - 1))
+		{
+			char *raw = tpl_getUnparsedTpl("T_HDR_SHORT", 1, "");
+			if(!raw || strcmp(raw, "body") != 0)
+			{
+				printf(" FAIL: T_HDR_SHORT expected \"body\", got \"%s\"\n", raw ? raw : "(null)");
+				failures++;
+			}
+			NULLFREE(raw);
+		}
+		else { failures++; }
+
+		/* 3. Header filling entire first 1024-byte chunk followed by chunk 2 body */
+		{
+			char chunked[1040];
+			const char prefix[] = "<!--NCam;1;1.20-->\n";
+			size_t pad = 1024 - (sizeof(prefix) - 1);
+			memset(chunked, 'x', pad);
+			memcpy(chunked + pad, prefix, sizeof(prefix) - 1);
+			memcpy(chunked + 1024, "CHUNK2_OK", 9);
+			if(webif_test_write_file(tmpdir, "T_HDR_CHUNK.tpl", chunked, 1024 + 9))
+			{
+				char *raw = tpl_getUnparsedTpl("T_HDR_CHUNK", 1, "");
+				if(!raw || strcmp(raw, "CHUNK2_OK") != 0)
+				{
+					printf(" FAIL: T_HDR_CHUNK expected \"CHUNK2_OK\", got \"%s\"\n", raw ? raw : "(null)");
+					failures++;
+				}
+				NULLFREE(raw);
+			}
+			else { failures++; }
+		}
+
+		/* 4. Unclosed ##, trailing ##, and >=30-char placeholder (previously infinite loop) */
+		const char long_ph[] = "A=##OKVAR## B=##LONG_PLACEHOLDER_NAME_OVER_THIRTY_CHARS##";
+		const char unclosed[] = "A=##OKVAR## C=##UNCLOSED";
+		const char trailing[] = "END=##";
+		if(webif_test_write_file(tmpdir, "T_LONG.tpl", long_ph, sizeof(long_ph) - 1)
+			&& webif_test_write_file(tmpdir, "T_UNCLOSED.tpl", unclosed, sizeof(unclosed) - 1)
+			&& webif_test_write_file(tmpdir, "T_TRAILING.tpl", trailing, sizeof(trailing) - 1))
+		{
+			struct templatevars *vars = tpl_create();
+			if(vars)
+			{
+				tpl_addVar(vars, TPLADD, "OKVAR", "yes");
+				char *out0 = tpl_getTpl(vars, "T_LONG");
+				const char *expected0 = "A=yes B=##LONG_PLACEHOLDER_NAME_OVER_THIRTY_CHARS##";
+				if(strcmp(out0, expected0) != 0)
+				{
+					printf(" FAIL: T_LONG got \"%s\"\n", out0);
+					failures++;
+				}
+				char *out1 = tpl_getTpl(vars, "T_UNCLOSED");
+				const char *expected1 = "A=yes C=##UNCLOSED";
+				if(strcmp(out1, expected1) != 0)
+				{
+					printf(" FAIL: T_UNCLOSED got \"%s\"\n", out1);
+					failures++;
+				}
+				char *out2 = tpl_getTpl(vars, "T_TRAILING");
+				if(strcmp(out2, "END=##") != 0)
+				{
+					printf(" FAIL: T_TRAILING got \"%s\"\n", out2);
+					failures++;
+				}
+				tpl_clear(vars);
+			}
+			else { failures++; }
+		}
+		else { failures++; }
+
+		/* 5. Cyclic template inclusion (previously stack overflow) */
+		const char cyclic[] = "[##TPL_CYCLIC##]";
+		if(webif_test_write_file(tmpdir, "_CYCLIC.tpl", cyclic, sizeof(cyclic) - 1))
+		{
+			struct templatevars *vars = tpl_create();
+			if(vars)
+			{
+				char *out = tpl_getTpl(vars, "_CYCLIC");
+				if(!out || out[0] != '[')
+				{
+					printf(" FAIL: _CYCLIC unexpected output\n");
+					failures++;
+				}
+				tpl_clear(vars);
+			}
+			else { failures++; }
+		}
+		else { failures++; }
+
+		/* 6. tpl_addTmp growth beyond initial 64 slots + tpl_printf */
+		{
+			struct templatevars *vars = tpl_create();
+			if(vars)
+			{
+				for(int i = 0; i < 100; ++i)
+				{
+					char *enc = urlencode(vars, "a b&c");
+					if(strcmp(enc, "a+b%26c") != 0)
+					{
+						failures++;
+						break;
+					}
+				}
+				tpl_printf(vars, TPLADD, "PVAL", "n=%d", 42);
+				if(strcmp(tpl_getVar(vars, "PVAL"), "n=42") != 0)
+				{
+					printf(" FAIL: tpl_printf PVAL mismatch\n");
+					failures++;
+				}
+				tpl_clear(vars);
+			}
+			else { failures++; }
+		}
+
+		webif_test_remove_file(tmpdir, "T_HDR_EOF.tpl");
+		webif_test_remove_file(tmpdir, "T_HDR_SHORT.tpl");
+		webif_test_remove_file(tmpdir, "T_HDR_CHUNK.tpl");
+		webif_test_remove_file(tmpdir, "T_LONG.tpl");
+		webif_test_remove_file(tmpdir, "T_UNCLOSED.tpl");
+		webif_test_remove_file(tmpdir, "T_TRAILING.tpl");
+		webif_test_remove_file(tmpdir, "_CYCLIC.tpl");
+		rmdir(tmpdir);
+		cfg.http_tpl = orig_tpl;
+	}
+
+	return failures;
+}
+#endif
+
 int run_all_tests(void)
 {
 	int failures = 0;
@@ -1667,6 +1918,9 @@ int run_all_tests(void)
 	failures += run_parser_test(&caidtab_test);
 
 	failures += run_crypto_tests();
+#ifdef WEBIF
+	failures += run_webif_safety_tests();
+#endif
 
 	printf("Summary: %d failure(s)\n", failures);
 	return failures;
