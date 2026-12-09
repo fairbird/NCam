@@ -250,15 +250,46 @@ static bool digest_uri_matches(const char *digest_uri, const char *req_uri)
 	if(!digest_uri || !req_uri || !req_uri[0]) { return false; }
 	if(strcmp(digest_uri, req_uri) == 0) { return true; }
 
-	/* Allow RFC 7235 absolute-URI form: http(s)://authority/path[?query] */
+	/* Normalize RFC 7235 absolute-URI form: http(s)://authority/path[?query] */
+	const char *effective_uri = digest_uri;
 	const char *p = NULL;
 	if(strncasecmp(digest_uri, "http://", 7) == 0) { p = digest_uri + 7; }
 	else if(strncasecmp(digest_uri, "https://", 8) == 0) { p = digest_uri + 8; }
 	if(p)
 	{
-		const char *slash = strchr(p, '/');
-		const char *abs_path = slash ? slash : "/";
-		return strcmp(abs_path, req_uri) == 0;
+		const char *cur = p;
+		while(*cur && *cur != '/' && *cur != '?' && *cur != '#') { ++cur; }
+		if(cur == p || *cur == '?' || *cur == '#') { return false; }
+		effective_uri = (*cur == '/') ? cur : "/";
+		if(strcmp(effective_uri, req_uri) == 0) { return true; }
+	}
+
+	/*
+	 * Allow reverse-proxy subpath prefix stripping (e.g. Apache ProxyPass /ncam/ http://localhost:8888/):
+	 * the client signs the external URI ("/ncam/status.html?a=1") while NCam receives "/status.html?a=1".
+	 * Require an exact suffix match (including full query string) on a '/' segment boundary and a valid
+	 * path-only prefix (no '?', '#', '\\', whitespace, or control chars).
+	 */
+	if(effective_uri[0] == '/' && req_uri[0] == '/')
+	{
+		size_t dlen = cs_strlen(effective_uri);
+		size_t rlen = cs_strlen(req_uri);
+		if(dlen > rlen)
+		{
+			size_t prefix_len = dlen - rlen;
+			if(prefix_len >= 2 && effective_uri[prefix_len - 1] != '/'
+				&& strcmp(effective_uri + prefix_len, req_uri) == 0)
+			{
+				size_t i;
+				for(i = 0; i < prefix_len; ++i)
+				{
+					unsigned char c = (unsigned char)effective_uri[i];
+					if(c <= 0x20 || c >= 0x7f || c == '?' || c == '#' || c == '\\')
+						{ return false; }
+				}
+				return true;
+			}
+		}
 	}
 	return false;
 }
