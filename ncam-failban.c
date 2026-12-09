@@ -2,9 +2,31 @@
 
 #include "globals.h"
 #include "module-anticasc.h"
+#include "ncam-failban.h"
 #include "ncam-net.h"
 #include "ncam-string.h"
 #include "ncam-time.h"
+
+static pthread_mutex_t failban_lock = PTHREAD_MUTEX_INITIALIZER;
+
+void cs_failban_lock(void)
+{
+	pthread_mutex_lock(&failban_lock);
+}
+
+void cs_failban_unlock(void)
+{
+	pthread_mutex_unlock(&failban_lock);
+}
+
+int32_t cs_failban_count(void)
+{
+	int32_t count;
+	pthread_mutex_lock(&failban_lock);
+	count = ll_count(cfg.v_list);
+	pthread_mutex_unlock(&failban_lock);
+	return count;
+}
 
 static int32_t cs_check_v(IN_ADDR_T ip, int32_t port, int32_t add, char *info, int32_t acosc_penalty_duration)
 {
@@ -13,6 +35,7 @@ static int32_t cs_check_v(IN_ADDR_T ip, int32_t port, int32_t add, char *info, i
 	if(!(cfg.failbantime || acosc_enabled()))
 		return 0;
 
+	pthread_mutex_lock(&failban_lock);
 	if(!cfg.v_list)
 		{ cfg.v_list = ll_create("v_list"); }
 
@@ -110,6 +133,7 @@ static int32_t cs_check_v(IN_ADDR_T ip, int32_t port, int32_t add, char *info, i
 		}
 	}
 
+	pthread_mutex_unlock(&failban_lock);
 	return result;
 }
 

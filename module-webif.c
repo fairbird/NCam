@@ -20,6 +20,7 @@
 #include "module-webif-tpl.h"
 #include "ncam-conf-mk.h"
 #include "ncam-config.h"
+#include "ncam-failban.h"
 #include "ncam-conf.h"
 #include "ncam-files.h"
 #include "ncam-garbage.h"
@@ -121,6 +122,7 @@ static void setWebifTCPTimeouts(int32_t fd)
 }
 
 //initialize structs for calculating cpu-usage depending on time between refresh of status_page
+static pthread_mutex_t webif_pstat_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct pstat p_stat_cur;
 static struct pstat p_stat_old;
 
@@ -2226,6 +2228,7 @@ static char *send_ncam_reader(struct templatevars *vars, struct uriparams *param
 
 	int jsondelimiter = 0;
 	int existing_insert = 0;
+	int8_t isactive = 0;
 
 	int32_t total_readers = 0;
 	int32_t disabled_readers = 0;
@@ -4406,7 +4409,7 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 
 			const char *enc_ver = webif_encode_value(vars, cc->remote_version, apicall);
 			const char *enc_bld = webif_encode_value(vars, cc->remote_build, apicall);
-			const char *enc_oscam = cc->extended_mode ? webif_encode_value(vars, cc->remote_oscam, apicall) : "";
+			const char *enc_ncam = cc->extended_mode ? webif_encode_value(vars, cc->remote_ncam, apicall) : "";
 			bool is_multics = cccam_client_multics_mode(cl);
 #if defined(CS_CACHEEX_AIO) && defined(CS_CACHEEX)
 			char aiover[32];
@@ -4430,12 +4433,12 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 			else if(aio_state)
 			{
 				tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "%s [cx-aio %s]",
-					enc_oscam, webif_encode_value(vars, aiover, apicall));
+					enc_ncam, webif_encode_value(vars, aiover, apicall));
 			}
 #endif
 			else
 			{
-				tpl_addVar(vars, TPLADD, "CLIENTPROTOTITLE", enc_oscam);
+				tpl_addVar(vars, TPLADD, "CLIENTPROTOTITLE", enc_ncam);
 			}
 
 			if(cfg.http_showpicons)
@@ -4502,7 +4505,7 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 #if defined(CS_CACHEEX_AIO) && defined(CS_CACHEEX)
 							if(aio_state)
 							{
-								cc->extended_mode ? xml_encode(vars, cc->remote_oscam) : "",
+								cc->extended_mode ? xml_encode(vars, cc->remote_ncam) : "",
 									xml_encode(vars, aiover));
 							}
 							else
@@ -4523,11 +4526,11 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 						if(aio_state)
 						{
 							tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "%s [cx-aio %s] missing icon: IC_%s_%s_%s.tpl",
-								enc_oscam, webif_encode_value(vars, aiover, apicall), picon_proto, enc_ver, enc_bld);
+								enc_ncam, webif_encode_value(vars, aiover, apicall), picon_proto, enc_ver, enc_bld);
 						}
 						else
 						{
-							enc_oscam, picon_proto, enc_ver, enc_bld);
+							enc_ncam, picon_proto, enc_ver, enc_bld);
 						}
 					}
 				}
@@ -4764,7 +4767,6 @@ static char *send_ncam_user_config(struct templatevars *vars, struct uriparams *
 	int32_t expired_or_disabled_users = 0;
 	int32_t connected_users = 0;
 	int32_t online_users = 0;
-	int8_t isactive;
 	int32_t casc_users = 0;
 	int32_t casc_users2 = 0;
 	int32_t n_request = 0;
@@ -6934,6 +6936,8 @@ static char *send_ncam_status(struct templatevars * vars, struct uriparams * par
 	set_ecm_info(vars);
 
 	//copy struct to p_stat_old for cpu_usage calculation
+	struct pstat p_stat_snap;
+	pthread_mutex_lock(&webif_pstat_lock);
 	p_stat_old = p_stat_cur;
 
 /*
@@ -6960,7 +6964,9 @@ static char *send_ncam_status(struct templatevars * vars, struct uriparams * par
 #else // if not linux, fill with "N/A" but probably in future gets filled also for other platforms
 	p_stat_cur.check_available = 65535;
 #endif
-	set_status_info(vars, p_stat_cur);
+	p_stat_snap = p_stat_cur;
+	pthread_mutex_unlock(&webif_pstat_lock);
+	set_status_info(vars, p_stat_snap);
 
 	if(cfg.http_showmeminfo || cfg.http_showuserinfo || cfg.http_showreaderinfo || cfg.http_showloadinfo || cfg.http_showecminfo || (cfg.http_showcacheexinfo  && config_enabled(CS_CACHEEX))){
 		tpl_addVar(vars, TPLADD, "DISPLAYINFO", "visible");
@@ -8164,7 +8170,7 @@ static char *send_ncam_files(struct templatevars * vars, struct uriparams * para
 {
 	bool writable = false;
 	const struct files *entry;
-	static struct files config_files[] =
+	struct files config_files[] =
 	{
 	// id are used
 	// new entry after last entry before first ifdef entry
@@ -8499,11 +8505,13 @@ static char *send_ncam_failban(struct templatevars * vars, struct uriparams * pa
 {
 	IN_ADDR_T ip2delete;
 	set_null_ip(&ip2delete);
-	LL_ITER itr = ll_iter_create(cfg.v_list);
 	V_BAN *v_ban_entry;
 	//int8_t apicall = 0; //remove before flight
 
 	if(!apicall) { setActiveMenu(vars, MNU_FAILBAN); }
+
+	cs_failban_lock();
+	LL_ITER itr = ll_iter_create(cfg.v_list);
 
 	if(strcmp(getParam(params, "action"), "delete") == 0 && !webif_deny_readonly(vars))
 	{
@@ -8582,6 +8590,7 @@ static char *send_ncam_failban(struct templatevars * vars, struct uriparams * pa
 		else
 			{ tpl_addVar(vars, TPLAPPEND, "APIFAILBANROW", tpl_getTpl(vars, "APIFAILBANBIT")); }
 	}
+	cs_failban_unlock();
 	if(!apicall)
 		{ return tpl_getTpl(vars, "FAILBAN"); }
 	else
@@ -10912,7 +10921,7 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 			if(cfg.http_readonly)
 				{ tpl_addVar(vars, TPLAPPEND, "BTNDISABLED", "DISABLED"); }
 
-			i = ll_count(cfg.v_list);
+			i = cs_failban_count();
 			if(i > 0) { tpl_printf(vars, TPLADD, "FAILBANNOTIFIER", "<SPAN CLASS=\"span_notifier\">%d</SPAN>", i); }
 			tpl_printf(vars, TPLADD, "FAILBANNOTIFIERPOLL", "%d", i);
 
@@ -11226,7 +11235,10 @@ static void *http_server(void *UNUSED(d))
 	cs_lock_create(__func__, &http_lock, "http_lock", 10000);
 	init_noncelocks();
 
+	pthread_mutex_lock(&webif_pstat_lock);
 	memset(&p_stat_cur, 0x0, sizeof(p_stat_cur));
+	memset(&p_stat_old, 0x0, sizeof(p_stat_old));
+	pthread_mutex_unlock(&webif_pstat_lock);
 
 	if(pthread_key_create(&getip, NULL))
 	{
