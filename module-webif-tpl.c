@@ -414,13 +414,16 @@ char *tpl_getTplPath(const char *name, const char *path, char *result, uint32_t 
 #define check_conf(CONFIG_VAR, text) \
 		if (config_enabled(CONFIG_VAR) && strcmp(#CONFIG_VAR, text) == 0) { ok = 1; break; }
 
-/* Returns an unparsed template either from disk or from internal templates.
-	 Note: You must free() the result after using it and you may get NULL if an error occured!*/
-char *tpl_getUnparsedTpl(const char *name, int8_t removeHeader, const char *subdir)
+/* Returns an unparsed template either from disk (owned=true, caller frees)
+	 or directly borrowed from internal templates (owned=false, do not free). */
+static const char *tpl_getUnparsedTpl_ref(const char *name, int8_t removeHeader, const char *subdir, size_t *out_len, bool *out_owned)
 {
 	int32_t i;
 	char *result;
 	char *tpl_path;
+
+	*out_len = 0;
+	*out_owned = false;
 
 	tpl_path = (cfg.http_piconpath && cs_strlen(name) > 3 && name[0] == 'I' && name[1] == 'C' && name[2] == '_') ? cfg.http_piconpath : cfg.http_tpl;
 
@@ -551,6 +554,8 @@ char *tpl_getUnparsedTpl(const char *name, int8_t removeHeader, const char *subd
 										if(ok == 0)
 										{
 											fclose(fp);
+											*out_len = (size_t)size;
+											*out_owned = true;
 											return result;
 										}
 										break;
@@ -580,6 +585,8 @@ char *tpl_getUnparsedTpl(const char *name, int8_t removeHeader, const char *subd
 				} // while
 				result[size] = '\0';
 				fclose(fp);
+				*out_len = (size_t)size;
+				*out_owned = true;
 				return result;
 			} // if
 		} // if
@@ -599,13 +606,28 @@ char *tpl_getUnparsedTpl(const char *name, int8_t removeHeader, const char *subd
 	if(found)
 	{
 		const struct tpl *tpl = &tpls[i];
-		if(!cs_malloc(&result, tpl->tpl_data_len + 1)) { return NULL; }  // +1 to accomodate \0 at the end
-		memcpy(result, tpl->tpl_data, tpl->tpl_data_len);
+		*out_len = tpl->tpl_data_len;
+		*out_owned = false;
+		return tpl->tpl_data;
 	}
-	else
-	{
-		if(!cs_malloc(&result, 1)) { return NULL; }  // Return empty string
-	}
+
+	return "";
+}
+
+/* Returns an unparsed template either from disk or from internal templates.
+	 Note: You must free() the result after using it and you may get NULL if an error occured!*/
+char *tpl_getUnparsedTpl(const char *name, int8_t removeHeader, const char *subdir)
+{
+	size_t len = 0;
+	bool owned = false;
+	const char *ref = tpl_getUnparsedTpl_ref(name, removeHeader, subdir, &len, &owned);
+	if(!ref) { return NULL; }
+	if(owned) { return (char *)ref; }
+
+	char *result;
+	if(!cs_malloc(&result, len + 1)) { return NULL; } // +1 to accommodate \0 at the end
+	if(len > 0) { memcpy(result, ref, len); }
+	result[len] = '\0';
 	return result;
 }
 
@@ -614,29 +636,35 @@ char *tpl_getUnparsedTpl(const char *name, int8_t removeHeader, const char *subd
 static char *tpl_getTpl_depth(struct templatevars *vars, const char *name, int32_t depth)
 {
 	if(depth >= TPL_MAX_RECURSION_DEPTH) { return ""; }
-	char *tplorg = tpl_getUnparsedTpl(name, 1, tpl_getVar(vars, "SUBDIR"));
-	if(!tplorg) { return ""; }
-	char *tplend = tplorg + cs_strlen(tplorg);
-	char *pch, *pch2, *tpl = tplorg;
+	size_t tpllen = 0;
+	bool tpl_owned = false;
+	const char *tplorg = tpl_getUnparsedTpl_ref(name, 1, tpl_getVar(vars, "SUBDIR"), &tpllen, &tpl_owned);
+	if(!tplorg || tpllen == 0)
+	{
+		if(tpl_owned) { free((char *)tplorg); }
+		return "";
+	}
+	const char *tplend = tplorg + tpllen;
+	const char *pch, *pch2, *tpl = tplorg;
 	char varname[33];
 
 	size_t tmp, respos = 0;
-	size_t allocated = 2 * cs_strlen(tpl) + 1;
+	size_t allocated = 2 * tpllen + 1;
 	char *result;
 	if(!cs_malloc(&result, allocated))
 	{
-		NULLFREE(tplorg);
+		if(tpl_owned) { free((char *)tplorg); }
 		return "";
 	}
 
 	while(tpl < tplend)
 	{
-		if(tpl[0] == '#' && tpl[1] == '#' && tpl[2] != '#')
+		if(tpl + 2 < tplend && tpl[0] == '#' && tpl[1] == '#' && tpl[2] != '#')
 		{
 			pch2 = tpl;
 			pch = tpl + 2;
-			while(pch[0] != '\0' && (pch[0] != '#' || pch[1] != '#')) { ++pch; }
-			if(pch - pch2 < 32 && pch[0] == '#' && pch[1] == '#')
+			while(pch + 1 < tplend && (pch[0] != '#' || pch[1] != '#')) { ++pch; }
+			if(pch - pch2 < 32 && pch + 1 < tplend && pch[0] == '#' && pch[1] == '#')
 			{
 				memcpy(varname, pch2 + 2, pch - pch2 - 2);
 				varname[pch - pch2 - 2] = '\0';
@@ -659,7 +687,7 @@ static char *tpl_getTpl_depth(struct templatevars *vars, const char *name, int32
 					if(!new_result)
 					{
 						NULLFREE(result);
-						NULLFREE(tplorg);
+						if(tpl_owned) { free((char *)tplorg); }
 						return "";
 					}
 					result = new_result;
@@ -678,7 +706,7 @@ static char *tpl_getTpl_depth(struct templatevars *vars, const char *name, int32
 			if(!new_result)
 			{
 				NULLFREE(result);
-				NULLFREE(tplorg);
+				if(tpl_owned) { free((char *)tplorg); }
 				return "";
 			}
 			result = new_result;
@@ -687,7 +715,7 @@ static char *tpl_getTpl_depth(struct templatevars *vars, const char *name, int32
 		++respos;
 		++tpl;
 	}
-	NULLFREE(tplorg);
+	if(tpl_owned) { free((char *)tplorg); }
 	result[respos] = '\0';
 	tpl_addTmp(vars, result);
 	return result;

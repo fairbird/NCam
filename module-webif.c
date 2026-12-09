@@ -6069,6 +6069,10 @@ static char *send_ncam_logpoll(struct templatevars * vars, struct uriparams * pa
 
 		while((hist = (struct s_log_history*)ll_iter_next(&it)))
 		{
+			uint64_t id = hist->counter;
+			if(id <= lastid)
+				{ continue; }
+
 			char p_usr[32];
 			size_t pos1 = strcspn(hist->txt, "\t") + 1;
 			cs_strncpy(p_usr, hist->txt , pos1 > sizeof(p_usr) ? sizeof(p_usr) : pos1);
@@ -6078,23 +6082,21 @@ static char *send_ncam_logpoll(struct templatevars * vars, struct uriparams * pa
 			pos1 = strcspn(p_txt, "\n") + 1;
 			char str_out[pos1];
 			cs_strncpy(str_out, p_txt, pos1);
-			uint64_t id = hist->counter;
 
-			size_t b64_str_in = cs_strlen(xml_encode(vars, str_out));
+			char *enc_out = xml_encode(vars, str_out);
+			size_t b64_str_in = cs_strlen(enc_out);
 			size_t b64_str_out = 32 + BASE64_LENGTH(b64_str_in);
 			char *b64_str_out_buf;
 			if(!cs_malloc(&b64_str_out_buf, b64_str_out))
 				{ continue; }
-			base64_encode(xml_encode(vars, str_out), b64_str_in, b64_str_out_buf, b64_str_out);
+			base64_encode(enc_out, b64_str_in, b64_str_out_buf, b64_str_out);
 
-			if(id > lastid){
-				tpl_printf(vars, TPLAPPEND, "DATA","%s{\"id\":\"%" PRIu64 "\",\"usr\":\"%s\",\"line\":\"%s\"}",
-										dot,
-										id,
-										urlencode(vars, xml_encode(vars, p_usr)),
-										b64_str_out_buf);
-				dot = ","; // next in Array with leading delimiter
-			}
+			tpl_printf(vars, TPLAPPEND, "DATA","%s{\"id\":\"%" PRIu64 "\",\"usr\":\"%s\",\"line\":\"%s\"}",
+									dot,
+									id,
+									urlencode(vars, xml_encode(vars, p_usr)),
+									b64_str_out_buf);
+			dot = ","; // next in Array with leading delimiter
 			NULLFREE(b64_str_out_buf);
 		}
 	}
@@ -9146,6 +9148,34 @@ static char *send_ncam_EMM_running(struct templatevars * vars, struct uriparams 
 	return tpl_getTpl(vars, "EMM_RUNNING");
 }
 
+struct webif_emm_slot
+{
+	const char *tok;
+	size_t len;
+	uint32_t hash;
+};
+
+static bool webif_emm_hex_token(const char *line, const char **tok_start, size_t *tok_len)
+{
+	const char *p = line;
+	int32_t field;
+	for(field = 0; field < 4; field++)
+	{
+		while(*p == ' ' || *p == '\t') { p++; }
+		if(!*p) { return false; }
+		if(field == 3)
+		{
+			const char *start = p;
+			while(*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') { p++; }
+			*tok_start = start;
+			*tok_len = (size_t)(p - start);
+			return (*tok_len > 0);
+		}
+		while(*p && *p != ' ' && *p != '\t') { p++; }
+	}
+	return false;
+}
+
 static char *send_ncam_EMM(struct templatevars * vars, struct uriparams * params)
 {
 
@@ -9168,10 +9198,8 @@ static char *send_ncam_EMM(struct templatevars * vars, struct uriparams * params
 	FILE *fp;
 	struct stat sb;
 	char buffer[1024];
-	char emm_hex[1024];
 	char filename[128];
 	char targetfile[256];
-	char tmpstr[20];
 	char emm_txt[32];
 	char emm_title[32];
 	char *emm_path;
@@ -9205,45 +9233,71 @@ static char *send_ncam_EMM(struct templatevars * vars, struct uriparams * params
 
 			if(emm_max_size[i]>0)
 			{
-				uint32_t emms=0, emm_d, emmrs=0;
-				char *ptr, *saveptr1 = NULL;
+				uint32_t emms = 0, emmrs = 0, lines_cap = 0, idx;
+				char **lines = NULL;
+				char **kept = NULL;
+				struct webif_emm_slot *htab = NULL;
+				size_t hcap = 16, hmask;
 
 				while(fgets(buffer, sizeof(buffer), fp) != NULL)
 				{
+					size_t llen = cs_strlen(buffer);
+					while(llen > 0 && (buffer[llen - 1] == '\n' || buffer[llen - 1] == '\r'))
+						{ buffer[--llen] = '\0'; }
+					if(emms >= lines_cap)
+					{
+						uint32_t new_cap = lines_cap ? lines_cap * 2 : 64;
+						if(new_cap < lines_cap || !cs_realloc(&lines, (size_t)new_cap * sizeof(*lines)))
+							{ break; }
+						lines_cap = new_cap;
+					}
+					lines[emms] = cs_strdup(buffer);
+					if(!lines[emms]) { break; }
 					emms++;
-					snprintf(tmpstr, sizeof(tmpstr), "LINE_%d", emms);
-					tpl_addVar(vars, TPLADD, tmpstr, buffer);
 				}
 
-				for(emm_d=emms;emm_d>0;--emm_d)
+				if(emms > 0)
 				{
-					snprintf(tmpstr, sizeof(tmpstr), "LINE_%d", emm_d);
-					if(sscanf(tpl_getVar(vars, tmpstr), "%*s %*s %*s %s", &emm_hex[0])==1)
+					while(hcap < (size_t)emms * 2) { hcap <<= 1; }
+					hmask = hcap - 1;
+					if(cs_malloc(&kept, (size_t)emms * sizeof(*kept)) && cs_malloc(&htab, hcap * sizeof(*htab)))
 					{
-						if(strstr(tpl_getVar(vars, "EMM_TMP"),emm_hex)==0)
-							{ tpl_addVar(vars, TPLAPPEND, "EMM_TMP", tpl_getVar(vars, tmpstr)); }
-						tpl_addVar(vars, TPLADD, tmpstr, "");
+						for(idx = emms; idx > 0; --idx)
+						{
+							const char *tok = NULL;
+							size_t tok_len = 0;
+							if(!webif_emm_hex_token(lines[idx - 1], &tok, &tok_len))
+								{ continue; }
+							uint32_t h = jhash(tok, tok_len);
+							size_t slot = (size_t)h & hmask;
+							bool seen = false;
+							while(htab[slot].tok != NULL)
+							{
+								if(htab[slot].hash == h && htab[slot].len == tok_len && memcmp(htab[slot].tok, tok, tok_len) == 0)
+								{
+									seen = true;
+									break;
+								}
+								slot = (slot + 1) & hmask;
+							}
+							if(!seen)
+							{
+								htab[slot].tok = tok;
+								htab[slot].len = tok_len;
+								htab[slot].hash = h;
+								kept[emmrs++] = lines[idx - 1];
+							}
+						}
 					}
 				}
 
-				for(ptr = strtok_r(tpl_getVar(vars, "EMM_TMP"),"\n", &saveptr1); ptr; ptr = strtok_r(NULL,"\n", &saveptr1))
-				{
-					emmrs++;
-					snprintf(tmpstr, sizeof(tmpstr), "LINE_%d", emmrs);
-					tpl_addVar(vars, TPLADD, tmpstr, ptr);
-				}
-				tpl_addVar(vars, TPLADD, "EMM_TMP", "");
-
 				tpl_printf(vars, TPLAPPEND, emm_txt, useLocal ? ": %'u different EMM's from a total of %'u Entries" : ": %u different EMM's from a total of %u Entries", emmrs, emms);
-				for(emm_d=emmrs;emm_d>0;--emm_d)
+				for(idx = emmrs; idx > 0; --idx)
 				{
-					snprintf(tmpstr, sizeof(tmpstr), "LINE_%d", emm_d);
-					tpl_printf(vars, TPLAPPEND, emm_names[i], "<a class=\"tosingleemm\" href=\"#\">%s</a>\n", xml_encode(vars, tpl_getVar(vars, tmpstr)));
-					if(sb.st_size > emm_max_size[i]*1024 && !cfg.http_readonly) { tpl_printf(vars, TPLAPPEND, "EMM_TMP", "%s\n", tpl_getVar(vars, tmpstr)); }
-					tpl_addVar(vars, TPLADD, tmpstr, "");
+					tpl_printf(vars, TPLAPPEND, emm_names[i], "<a class=\"tosingleemm\" href=\"#\">%s</a>\n", xml_encode(vars, kept[idx - 1]));
 				}
 
-				if(sb.st_size > emm_max_size[i]*1024 && !cfg.http_readonly)
+				if(emmrs > 0 && sb.st_size > emm_max_size[i]*1024 && !cfg.http_readonly)
 				{
 					char orgfile[268];
 					int f=0;
@@ -9257,19 +9311,27 @@ static char *send_ncam_EMM(struct templatevars * vars, struct uriparams * params
 						FILE *fs = fopen(targetfile, "w");
 						if (fs)
 						{
-							fprintf(fs, "%s", tpl_getVar(vars, "EMM_TMP"));
+							for(idx = emmrs; idx > 0; --idx)
+							{
+								fprintf(fs, "%s\n", kept[idx - 1]);
+							}
 							fclose(fs);
 						}
 						tpl_printf(vars, TPLAPPEND, emm_txt, "<br><b>New reduced File created!</b> Size of Original File is higher as %d kB, saved to %s", emm_max_size[i], xml_encode(vars, orgfile));
 					}
 				}
-				tpl_addVar(vars, TPLADD, "EMM_TMP", "");
+				
+				NULLFREE(htab);
+				NULLFREE(kept);
+				for(idx = 0; idx < emms; idx++)
+					{ NULLFREE(lines[idx]); }
+				NULLFREE(lines);
 			}
 			else if (emm_max_size[i]==0)
 			{
 				while(fgets(buffer, sizeof(buffer), fp) != NULL)
 				{
-					tpl_printf(vars, TPLAPPEND, emm_names[i], "<a class=\"tosingleemm\" href=\"#\">%s</a>", buffer);
+					tpl_printf(vars, TPLAPPEND, emm_names[i], "<a class=\"tosingleemm\" href=\"#\">%s</a>", xml_encode(vars, buffer));
 				}
 			}
 			else
@@ -10450,6 +10512,7 @@ static int32_t webif_ssl_accept(SSL *ssl, int32_t fd)
 static int32_t readRequest(FILE * f, IN_ADDR_T in, char **result, int8_t forcePlain)
 {
 	int32_t n, bufsize = 0, frame_len = 0, ret = -1;
+	size_t bufcap = 0;
 	int32_t fd;
 	int8_t allocation_failed = 0;
 	struct timespec deadline;
@@ -10520,10 +10583,21 @@ static int32_t readRequest(FILE * f, IN_ADDR_T in, char **result, int8_t forcePl
 			cs_log("error: too much data received from %s (> %d)", cs_inet_ntoa(in), max_request_size);
 			goto out;
 		}
-		if(!cs_realloc(result, (size_t)bufsize + (size_t)n + 1))
 		{
-			allocation_failed = 1;
-			goto out;
+			size_t needed = (size_t)bufsize + (size_t)n + 1;
+			if(needed > bufcap)
+			{
+				size_t max_cap = (size_t)max_request_size + 1;
+				size_t new_cap = bufcap ? bufcap * 2 : 4096;
+				if(new_cap < needed) { new_cap = needed; }
+				if(new_cap > max_cap) { new_cap = max_cap; }
+				if(!cs_realloc(result, new_cap))
+				{
+					allocation_failed = 1;
+					goto out;
+				}
+				bufcap = new_cap;
+			}
 		}
 
 		memcpy(*result + bufsize, buf2, n);
