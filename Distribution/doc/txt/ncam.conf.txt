@@ -11,8 +11,8 @@ SYNOPSIS
 
 DESCRIPTIONS
    The [global] section
-       nice = -20..+20
-	  system priority, default:99
+        nice = -20..+20|99
+	  system priority (99 = do not change system priority; applied at startup, restart required), default:99
 
        pidfile = filename
 	  set PID file, default:none

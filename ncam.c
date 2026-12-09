@@ -1020,6 +1020,95 @@ bool boxname_is(const char *boxname)
 	return strcasecmp(boxname_get(), boxname) == 0;
 }
 
+#ifdef __CYGWIN__
+#include <windows.h>
+#else
+#include <sys/resource.h> // for setpriority
+#endif
+
+static int8_t nice_init_status = 0; // 0 = skipped, 1 = applied, -1 = failed
+#ifndef __CYGWIN__
+static int nice_init_err = 0;
+#else
+static unsigned long nice_init_err = 0;
+#endif
+
+static void init_nice(void)
+{
+	nice_init_status = 0;
+	nice_init_err = 0;
+	if(cfg.nice < -20 || cfg.nice > 20)
+	{
+		cfg.nice = DEFAULT_NICE;
+		return;
+	}
+#ifndef __CYGWIN__
+	errno = 0;
+	if(setpriority(PRIO_PROCESS, 0, cfg.nice) != 0)
+	{
+		nice_init_err = errno;
+		nice_init_status = -1;
+	}
+	else
+	{
+		nice_init_status = 1;
+	}
+#else
+	HANDLE WinId;
+	uint32_t wprio;
+	switch((cfg.nice + 20) / 10)
+	{
+	case 0:
+		wprio = REALTIME_PRIORITY_CLASS;
+		break;
+	case 1:
+		wprio = HIGH_PRIORITY_CLASS;
+		break;
+	case 2:
+		wprio = NORMAL_PRIORITY_CLASS;
+		break;
+	default:
+		wprio = IDLE_PRIORITY_CLASS;
+		break;
+	}
+	WinId = GetCurrentProcess();
+	if(!SetPriorityClass(WinId, wprio))
+	{
+		nice_init_err = (unsigned long)GetLastError();
+		nice_init_status = -1;
+	}
+	else
+	{
+		nice_init_status = 1;
+	}
+#endif
+}
+
+static void init_nice_log(void)
+{
+	if(nice_init_status == 0)
+		{ return; }
+#ifndef __CYGWIN__
+	if(nice_init_status < 0)
+	{
+		cs_log("WARNING: Failed to set nice level to %d (errno=%d %s)", cfg.nice, nice_init_err, strerror(nice_init_err));
+	}
+	else
+	{
+		cs_log("Set nice level to %d", cfg.nice);
+	}
+#else
+	if(nice_init_status < 0)
+	{
+		cs_log("WARNING: Failed to set process priority class for nice=%d (error=%lu)", cfg.nice, nice_init_err);
+	}
+	else
+	{
+		cs_log("Set process priority class for nice=%d", cfg.nice);
+	}
+#endif
+}
+
 /* Checks if the date of the system is correct and waits if necessary. */
 static void init_check(void)
 {
@@ -1903,11 +1992,13 @@ int32_t main(int32_t argc, char *argv[])
 	init_cache();
 	cacheex_init_hitcache();
 	init_config();
+	init_nice();
 #ifdef CS_CACHEEX_AIO
 	init_cw_cache();
 	init_ecm_cache();
 #endif
 	cs_init_log();
+	init_nice_log();
 	init_machine_info();
 	init_check();
 	if(!ncam_pidfile && cfg.pidfile)

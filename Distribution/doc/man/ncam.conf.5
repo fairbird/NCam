@@ -10,9 +10,9 @@ section is \fIrequired\fR. All other sections are optional.
 .SS "The [global] section"
 
 .PP
-\fBnice\fP = \fB-20\fP..\fB+20\fP
+\fBnice\fP = \fB-20\fP..\fB+20\fP|\fB99\fP
 .RS 3n
-system priority, default:99
+system priority (\fB99\fP = do not change system priority; applied at startup, restart required), default:99
 .RE
 .PP
 \fBpidfile\fP = \fBfilename\fP

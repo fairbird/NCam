@@ -347,11 +347,37 @@ void cacheex_hitvaluetab_fn(const char *token, char *value, void *setting, FILE 
 }
 #endif
 
-#ifdef __CYGWIN__
-#include <windows.h>
-#else
-#include <sys/resource.h> // for setpriority
-#endif
+static void nice_fn(const char *token, char *value, void *setting, FILE *f)
+{
+	int32_t *nice = setting;
+	if(value)
+	{
+		const char *p = value;
+		while(*p && isspace((unsigned char)*p)) { p++; }
+		if(*p == '\0')
+		{
+			*nice = DEFAULT_NICE;
+			return;
+		}
+		char *endptr = NULL;
+		errno = 0;
+		long val = strtol(p, &endptr, 10);
+		while(endptr && *endptr && isspace((unsigned char)*endptr)) { endptr++; }
+		if(errno != 0 || endptr == p || *endptr != '\0' || ((val < -20 || val > 20) && val != DEFAULT_NICE))
+		{
+			fprintf(stderr, "WARNING: Invalid value '%s' for '%s' (valid: -20..20 or %d for system default), using %d\n",
+					value, token, DEFAULT_NICE, DEFAULT_NICE);
+			cs_log("WARNING: Invalid value '%s' for '%s' (valid: -20..20 or %d for system default), using %d",
+					value, token, DEFAULT_NICE, DEFAULT_NICE);
+			*nice = DEFAULT_NICE;
+			return;
+		}
+		*nice = (int32_t)val;
+		return;
+	}
+	if(*nice != DEFAULT_NICE || cfg.http_full_cfg)
+		{ fprintf_conf(f, token, "%d\n", *nice); }
+}
 
 void global_fixups_fn(void *UNUSED(var))
 {
@@ -359,33 +385,7 @@ void global_fixups_fn(void *UNUSED(var))
 	if(!cfg.mailfile) { cfg.disablemail = 1; }
 	if(cfg.ctimeout < 10) { cfg.ctimeout = cfg.ctimeout * 1000; } // save always in ms
 
-	if(cfg.nice < -20 || cfg.nice > 20) { cfg.nice = 99; }
-	if(cfg.nice != 99)
-	{
-#ifndef __CYGWIN__
-		setpriority(PRIO_PROCESS, 0, cfg.nice);
-#else
-		HANDLE WinId;
-		uint32_t wprio;
-		switch((cfg.nice + 20) / 10)
-		{
-		case 0:
-			wprio = REALTIME_PRIORITY_CLASS;
-			break;
-		case 1:
-			wprio = HIGH_PRIORITY_CLASS;
-			break;
-		case 2:
-			wprio = NORMAL_PRIORITY_CLASS;
-			break;
-		default:
-			wprio = IDLE_PRIORITY_CLASS;
-			break;
-		}
-		WinId = GetCurrentProcess();
-		SetPriorityClass(WinId, wprio);
-#endif
-	}
+	if(cfg.nice < -20 || cfg.nice > 20) { cfg.nice = DEFAULT_NICE; }
 	if(cfg.netprio <= 0 || cfg.netprio > 20) { cfg.netprio = 0; }
 	if(cfg.max_log_size != 0 && cfg.max_log_size <= 10) { cfg.max_log_size = 10; }
 #ifdef WITH_LB
@@ -425,7 +425,7 @@ static const struct config_list global_opts[] =
 	DEF_OPT_UINT32("netprio"                       , OFS(netprio)                       , 0),
 	DEF_OPT_INT32("sleep"                          , OFS(tosleep)                       , 0),
 	DEF_OPT_INT32("unlockparental"                 , OFS(ulparent)                      , 0),
-	DEF_OPT_INT32("nice"                           , OFS(nice)                          , -1),
+	DEF_OPT_FUNC("nice"                            , OFS(nice)                          , nice_fn),
 	DEF_OPT_INT32("maxlogsize"                     , OFS(max_log_size)                  , 10),
 	DEF_OPT_INT8("waitforcards"                    , OFS(waitforcards)                  , 1),
 	DEF_OPT_INT32("waitforcards_extra_delay"       , OFS(waitforcards_extra_delay)      , 500),
