@@ -411,6 +411,40 @@ static void netprio_fn(const char *token, char *value, void *setting, FILE *f)
 		{ fprintf_conf(f, token, "%u\n", *netprio); }
 }
 
+#define MAX_BIND_TIMEOUT 99999
+
+static void bindwait_fn(const char *token, char *value, void *setting, FILE *f)
+{
+	int32_t *bindwait = setting;
+	if(value)
+	{
+		const char *p = value;
+		while(*p && isspace((unsigned char)*p)) { p++; }
+		if(*p == '\0')
+		{
+			*bindwait = CS_BIND_TIMEOUT;
+			return;
+		}
+		char *endptr = NULL;
+		errno = 0;
+		long val = strtol(p, &endptr, 10);
+		while(endptr && *endptr && isspace((unsigned char)*endptr)) { endptr++; }
+		if(errno != 0 || endptr == p || *endptr != '\0' || val < 0 || val > MAX_BIND_TIMEOUT)
+		{
+			fprintf(stderr, "WARNING: Invalid value '%s' for '%s' (valid: 0..%d), using %d\n",
+					value, token, MAX_BIND_TIMEOUT, CS_BIND_TIMEOUT);
+			cs_log("WARNING: Invalid value '%s' for '%s' (valid: 0..%d), using %d",
+					value, token, MAX_BIND_TIMEOUT, CS_BIND_TIMEOUT);
+			*bindwait = CS_BIND_TIMEOUT;
+			return;
+		}
+		*bindwait = (int32_t)val;
+		return;
+	}
+	if(*bindwait != CS_BIND_TIMEOUT || cfg.http_full_cfg)
+		{ fprintf_conf(f, token, "%d\n", *bindwait); }
+}
+
 void global_fixups_fn(void *UNUSED(var))
 {
 	if(!cfg.usrfile) { cfg.disableuserfile = 1; }
@@ -418,6 +452,7 @@ void global_fixups_fn(void *UNUSED(var))
 	if(cfg.ctimeout < 10) { cfg.ctimeout = cfg.ctimeout * 1000; } // save always in ms
 
 	if(cfg.nice < -20 || cfg.nice > 20) { cfg.nice = DEFAULT_NICE; }
+	if(cfg.bindwait < 0 || cfg.bindwait > MAX_BIND_TIMEOUT) { cfg.bindwait = CS_BIND_TIMEOUT; }
 	if(cfg.netprio > 20) { cfg.netprio = 0; }
 	if(cfg.max_log_size != 0 && cfg.max_log_size <= 10) { cfg.max_log_size = 10; }
 #ifdef WITH_LB
@@ -453,7 +488,7 @@ static const struct config_list global_opts[] =
 	DEF_OPT_UINT32("fallbacktimeout"               , OFS(ftimeout)                      , CS_CLIENT_TIMEOUT / 2),
 	DEF_OPT_FUNC("fallbacktimeout_percaid"         , OFS(ftimeouttab)                   , caidvaluetab_fn),
 	DEF_OPT_UINT32("clientmaxidle"                 , OFS(cmaxidle)                      , CS_CLIENT_MAXIDLE),
-	DEF_OPT_INT32("bindwait"                       , OFS(bindwait)                      , CS_BIND_TIMEOUT),
+	DEF_OPT_FUNC("bindwait"                        , OFS(bindwait)                      , bindwait_fn),
 	DEF_OPT_FUNC("netprio"                         , OFS(netprio)                       , netprio_fn),
 	DEF_OPT_INT32("sleep"                          , OFS(tosleep)                       , 0),
 	DEF_OPT_INT32("unlockparental"                 , OFS(ulparent)                      , 0),

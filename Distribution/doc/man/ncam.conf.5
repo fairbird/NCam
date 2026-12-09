@@ -224,7 +224,7 @@ bind service to specified IP address, default:none
 .PP
 \fBbindwait\fP = \fBseconds\fP
 .RS 3n
-value to wait for bind request to complete, default:120
+seconds to retry if a listener bind request fails transiently (\fB0\fP = try once without retrying; applied at startup, restart required; valid: 0..99999), default:120
 .RE
 .PP
 +\fBnetprio\fP = \fB0\fP|\fB1\fP|\fB2\fP|\fB3\fP|\fB4\fP|\fB5\fP|\fB6\fP|\fB7\fP|\fB8\fP|\fB9\fP|\fB10\fP|\fB11\fP|\fB12\fP|\fB13\fP|\fB14\fP|\fB15\fP|\fB16\fP|\fB17\fP|\fB18\fP|\fB19\fP|\fB20\fP

@@ -744,9 +744,35 @@ void set_so_reuseport(int fd) {
 #endif
 }
 
+int32_t bind_with_wait(int32_t fd, const struct sockaddr *addr, socklen_t addrlen, const char *desc)
+{
+	int32_t remaining = (cfg.bindwait > 0) ? cfg.bindwait : 0;
+	while(!exit_oscam)
+	{
+		if(bind(fd, addr, addrlen) == 0)
+			{ return 0; }
+
+		int bind_errno = errno;
+		if(bind_errno == EACCES || bind_errno == EINVAL || bind_errno == EAFNOSUPPORT || remaining <= 0)
+		{
+			cs_log("%s: Bind request failed (errno=%d: %s), giving up", desc, bind_errno, strerror(bind_errno));
+			errno = bind_errno;
+			return -1;
+		}
+		cs_log("%s: Bind request failed (%s), waiting another %d second%s",
+				desc, strerror(bind_errno), remaining, remaining == 1 ? "" : "s");
+		remaining--;
+		int32_t ms;
+		for(ms = 0; ms < 1000 && !exit_oscam; ms += 100)
+			{ cs_sleepms(100); }
+	}
+	errno = EINTR;
+	return -1;
+}
+
 int32_t start_listener(struct s_module *module, struct s_port *port)
 {
-	int32_t ov = 1, timeout, is_udp, i;
+	int32_t ov = 1, is_udp, i;
 	har ptxt[2][64];
 	struct SOCKADDR sad; // structure to hold server's address
 	socklen_t sad_len;
@@ -782,7 +808,6 @@ int32_t start_listener(struct s_module *module, struct s_port *port)
 	}
 #endif
 
-	timeout = cfg.bindwait;
 	port->fd = 0;
 
 	if(port->s_port > 0) // test for illegal value
@@ -856,28 +881,11 @@ int32_t start_listener(struct s_module *module, struct s_port *port)
 		setsockopt(port->fd, SOL_SOCKET, SO_KEEPALIVE, (void *)&keep_alive, sizeof(keep_alive));
 	}
 
-	while(timeout-- && !exit_oscam)
+	if(bind_with_wait(port->fd, (struct sockaddr *)&sad, sad_len, module->desc) < 0)
 	{
-		if(bind(port->fd, (struct sockaddr *)&sad, sad_len) < 0)
-		{
-			if(timeout)
-			{
-				cs_log("%s: Bind request failed (%s), waiting another %d seconds",
-						module->desc, strerror(errno), timeout);
-				cs_sleepms(1000);
-			}
-			else
-			{
-				cs_log("%s: Bind request failed (%s), giving up", module->desc, strerror(errno));
-				close(port->fd);
-				port->fd = 0;
-				return 0;
-			}
-		}
-		else
-		{
-			timeout = 0;
-		}
+		close(port->fd);
+		port->fd = 0;
+		return 0;
 	}
 
 	if(!is_udp)

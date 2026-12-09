@@ -156,7 +156,7 @@ DESCRIPTIONS
 	  bind service to specified IP address, default:none
 
        bindwait = seconds
-	  value to wait for bind request to complete, default:120
+	   seconds to retry if a listener bind request fails transiently (0 = try once without retrying; applied at startup, restart required; valid: 0..99999), default:120
 
        netprio = 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20
 	  value for network priority:

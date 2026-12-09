@@ -11430,9 +11430,10 @@ static void *http_server(void *UNUSED(d))
 		cs_log("HTTP Server: Setting SO_REUSEADDR via setsockopt failed! (errno=%d %s)", errno, strerror(errno));
 	}
 
-	if(bind(listen_sock, (struct sockaddr *)&sin, len) < 0)
+	if(bind_with_wait(listen_sock, (struct sockaddr *)&sin, len, "HTTP Server") < 0)
 	{
-		cs_log("HTTP Server couldn't bind on port %d (errno=%d %s). Not starting HTTP!", cfg.http_port, errno, strerror(errno));
+		if(!exit_oscam)
+			{ cs_log("HTTP Server couldn't bind on port %d (errno=%d %s). Not starting HTTP!", cfg.http_port, errno, strerror(errno)); }
 		close(listen_sock);
 		free_client(cl);
 		return NULL;

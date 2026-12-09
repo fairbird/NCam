@@ -55,7 +55,7 @@ static uint8_t (*dvbcsa_get_ecm_table_fn)(void) = NULL;
 
 static uint8_t stream_server_mutex_init = 0;
 static pthread_mutex_t stream_server_mutex;
-static int32_t glistenfd, mod_idx, gconncount = 0, gconnfd[STREAM_SERVER_MAX_CONNECTIONS], stream_resptime[STREAM_SERVER_MAX_CONNECTIONS];
+static int32_t glistenfd = -1, mod_idx, gconncount = 0, gconnfd[STREAM_SERVER_MAX_CONNECTIONS], stream_resptime[STREAM_SERVER_MAX_CONNECTIONS];
 static char ecm_src[STREAM_SERVER_MAX_CONNECTIONS][9];
 static IN_ADDR_T client_ip[STREAM_SERVER_MAX_CONNECTIONS], stream_host_ip[STREAM_SERVER_MAX_CONNECTIONS];
 static in_port_t client_port[STREAM_SERVER_MAX_CONNECTIONS];
@@ -1933,7 +1933,7 @@ static void *stream_server(void)
 	struct sockaddr_in servaddr, cliaddr;
 #endif
 	socklen_t clilen;
-	int32_t connfd, reuse = 1, i;
+	int32_t listenfd = -1, connfd, reuse = 1, i;
 	int8_t connaccepted;
 	stream_client_conn_data *conndata;
 
@@ -1988,7 +1988,7 @@ static void *stream_server(void)
 			gconnfd[i] = -1;
 		}
 #ifdef IPV6SUPPORT
-		if ((glistenfd = socket(AF_INET6, SOCK_STREAM, 0)) == -1)
+		if ((listenfd = socket(AF_INET6, SOCK_STREAM, 0)) == -1)
 		{
 			cs_log("ERROR: cannot create stream server socket! (errno=%d %s)", errno, strerror(errno));
 			break;
@@ -1999,7 +1999,7 @@ static void *stream_server(void)
 		servaddr.sin6_addr = in6addr_any;
 		servaddr.sin6_port = htons(cfg.stream_relay_port);
 #else
-		if ((glistenfd = socket(AF_INET, SOCK_STREAM, 0)) == -1)
+		if ((listenfd = socket(AF_INET, SOCK_STREAM, 0)) == -1)
 		{
 			cs_log("ERROR: cannot create stream server socket! (errno=%d %s)", errno, strerror(errno));
 			break;
@@ -2010,26 +2010,42 @@ static void *stream_server(void)
 		servaddr.sin_addr.s_addr = htonl(INADDR_ANY);
 		servaddr.sin_port = htons(cfg.stream_relay_port);
 #endif
-		setsockopt(glistenfd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+		setsockopt(listenfd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
 
-		if (bind(glistenfd,(struct sockaddr *)&servaddr, sizeof(servaddr)) == -1)
+		if (bind_with_wait(listenfd, (struct sockaddr *)&servaddr, sizeof(servaddr), "Stream Relay") < 0)
 		{
-			cs_log("ERROR: cannot bind to stream server socket! (errno=%d %s)", errno, strerror(errno));
+			if (!exit_oscam)
+				{ cs_log("ERROR: cannot bind to stream server socket! (errno=%d %s)", errno, strerror(errno)); }
+			close(listenfd);
+			listenfd = -1;
 			break;
 		}
 
-		if (listen(glistenfd, 3) == -1)
+		if (listen(listenfd, 3) == -1)
 		{
 			cs_log("ERROR: cannot listen to stream server socket! (errno=%d %s)", errno, strerror(errno));
+			close(listenfd);
+			listenfd = -1;
 			break;
 		}
+
+		if (exit_oscam)
+		{
+			close(listenfd);
+			listenfd = -1;
+			break;
+		}
+
+		SAFE_MUTEX_LOCK(&stream_server_mutex);
+		glistenfd = listenfd;
+		SAFE_MUTEX_UNLOCK(&stream_server_mutex);
 
 		cs_log("Stream Relay server initialized. ip=%s port=%d", cs_inet_ntoa(SIN_GET_ADDR(servaddr)), ntohs(SIN_GET_PORT(servaddr)));
 
 		while (!exit_oscam)
 		{
 			clilen = sizeof(cliaddr);
-			if ((connfd = accept(glistenfd,(struct sockaddr *)&cliaddr, &clilen)) == -1)
+			if ((connfd = accept(listenfd,(struct sockaddr *)&cliaddr, &clilen)) == -1)
 			{
 				cs_log("ERROR: Calling accept() failed! (errno=%d %s)", errno, strerror(errno));
 				break;
@@ -2081,8 +2097,13 @@ static void *stream_server(void)
 		}
 	} while (0);
 
+	SAFE_MUTEX_LOCK(&stream_server_mutex);
 	if (glistenfd >= 0)
-		{ close(glistenfd); }
+	{
+		close(glistenfd);
+		glistenfd = -1;
+	}
+	SAFE_MUTEX_UNLOCK(&stream_server_mutex);
 
 	return NULL;
 }
@@ -2194,16 +2215,18 @@ void stop_stream_server(void)
 	}
 
 	gconncount = 0;
+	int32_t listenfd = glistenfd;
+	glistenfd = -1;
 	SAFE_MUTEX_UNLOCK(&stream_server_mutex);
 
 #ifdef MODULE_RADEGAST
 	close_radegast_connection();
 #endif
 
-	if (glistenfd >= 0)
+	if (listenfd >= 0)
 	{
-		shutdown(glistenfd, 2);
-		close(glistenfd);
+		shutdown(listenfd, 2);
+		close(listenfd);
 	}
 
 	NULLFREE(stream_source_auth);
