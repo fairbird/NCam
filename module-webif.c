@@ -7562,6 +7562,24 @@ static char *send_ncam_shutdown(struct templatevars * vars, FILE * f, struct uri
 #if !defined(__uClinux__)
 #define WEBIF_SCRIPT_MAX_ARGS 32
 #define WEBIF_SCRIPT_MAX_OUTPUT (64 * 1024)
+#define WEBIF_SCRIPT_TIMEOUT_MS 30000
+#define WEBIF_SCRIPT_KILL_GRACE_MS 2000
+
+static int64_t webif_script_now_ms(void)
+{
+#ifdef CLOCK_MONOTONIC
+	struct timespec ts;
+	if(clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
+		{ return ((int64_t)ts.tv_sec * 1000) + (ts.tv_nsec / 1000000); }
+#endif
+	return (int64_t)time((time_t *)0) * 1000;
+}
+
+static void webif_script_kill(pid_t pid, int sig)
+{
+	if(kill(-pid, sig) != 0)
+		{ kill(pid, sig); }
+}
 
 static int32_t webif_split_script_args(char *buf, char **argv, int32_t max_args)
 {
@@ -7609,8 +7627,16 @@ static int32_t webif_split_script_args(char *buf, char **argv, int32_t max_args)
 static int32_t webif_run_script(struct templatevars *vars, const char *script_path, char *const argv[])
 {
 	int pipefd[2];
+	long max_fd_long;
+	int max_fd;
 	if(pipe(pipefd) != 0)
 		{ return -1; }
+
+	max_fd_long = sysconf(_SC_OPEN_MAX);
+	if(max_fd_long < 3 || max_fd_long > 65536)
+		{ max_fd = 4096; }
+	else
+		{ max_fd = (int)max_fd_long; }
 
 	pid_t pid = fork();
 	if(pid < 0)
@@ -7622,27 +7648,68 @@ static int32_t webif_run_script(struct templatevars *vars, const char *script_pa
 
 	if(pid == 0)
 	{
+		int fd, devnull;
+		setpgid(0, 0);
 		close(pipefd[0]);
 		signal(SIGPIPE, SIG_DFL);
+		devnull = open("/dev/null", O_RDONLY);
+		if(devnull >= 0)
+		{
+			if(devnull != STDIN_FILENO)
+			{
+				dup2(devnull, STDIN_FILENO);
+				close(devnull);
+			}
+		}
 		if(dup2(pipefd[1], STDOUT_FILENO) < 0)
 			{ _exit(127); }
 		if(pipefd[1] != STDOUT_FILENO)
 			{ close(pipefd[1]); }
+		for(fd = 3; fd < max_fd; fd++)
+			{ close(fd); }
 		execv(script_path, argv);
 		_exit(127);
 	}
 
 	close(pipefd[1]);
+	{
+		int flags = fcntl(pipefd[0], F_GETFL, 0);
+		if(flags >= 0)
+			{ fcntl(pipefd[0], F_SETFL, flags | O_NONBLOCK); }
+	}
 
 	char buf[1024];
 	size_t total = 0;
 	bool truncated = false;
+	bool timed_out = false;
+	int64_t deadline = webif_script_now_ms() + WEBIF_SCRIPT_TIMEOUT_MS;
 	for(;;)
 	{
+		int64_t remaining = deadline - webif_script_now_ms();
+		if(remaining <= 0 || exit_oscam)
+		{
+			timed_out = true;
+			break;
+		}
+		struct pollfd pfd;
+		pfd.fd = pipefd[0];
+		pfd.events = POLLIN;
+		pfd.revents = 0;
+		int poll_ms = (remaining > 500) ? 500 : (int)remaining;
+		int prc = poll(&pfd, 1, poll_ms);
+		if(prc < 0)
+		{
+			if(errno == EINTR)
+				{ continue; }
+			break;
+		}
+		if(prc == 0)
+			{ continue; }
+
 		ssize_t n = read(pipefd[0], buf, sizeof(buf) - 1);
 		if(n < 0)
 		{
-			if(errno == EINTR)
+			if(errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
 				{ continue; }
 			break;
 		}
@@ -7670,13 +7737,48 @@ static int32_t webif_run_script(struct templatevars *vars, const char *script_pa
 	close(pipefd[0]);
 
 	int status = 0;
-	pid_t wpid;
-	do
-	{
-		wpid = waitpid(pid, &status, 0);
-	}
-	while(wpid < 0 && errno == EINTR);
+	pid_t wpid = 0;
+	bool sent_term = false;
+	int64_t wait_deadline = deadline;
 
+	if(timed_out || truncated)
+	{
+		webif_script_kill(pid, SIGTERM);
+		sent_term = true;
+		wait_deadline = webif_script_now_ms() + WEBIF_SCRIPT_KILL_GRACE_MS;
+	}
+
+	for(;;)
+	{
+		wpid = waitpid(pid, &status, WNOHANG);
+		if(wpid == pid || (wpid < 0 && errno != EINTR))
+			{ break; }
+		if(webif_script_now_ms() >= wait_deadline || exit_oscam)
+		{
+			if(!sent_term)
+			{
+				timed_out = true;
+				webif_script_kill(pid, SIGTERM);
+				sent_term = true;
+				wait_deadline = webif_script_now_ms() + WEBIF_SCRIPT_KILL_GRACE_MS;
+				continue;
+			}
+			webif_script_kill(pid, SIGKILL);
+			do
+			{
+				wpid = waitpid(pid, &status, 0);
+			}
+			while(wpid < 0 && errno == EINTR);
+			break;
+		}
+		cs_sleepms(20);
+	}
+
+	if(timed_out)
+	{
+		tpl_addVar(vars, TPLAPPEND, "SCRIPTRESULTOUT", "\n[Script timed out]\n");
+		return -1;
+	}
 	if(wpid == pid && WIFEXITED(status))
 		{ return WEXITSTATUS(status); }
 	return -1;
@@ -7757,7 +7859,10 @@ static char *send_ncam_script(struct templatevars * vars, struct uriparams * par
 						return tpl_getTpl(vars, "SCRIPT");
 					}
 				}
+
+				cs_writeunlock(__func__, &http_lock);
 				int32_t rc = webif_run_script(vars, script_path, argv);
+				cs_writelock(__func__, &http_lock);
 				tpl_printf(vars, TPLAPPEND, "CODE", "returncode: %d", rc);
 				tpl_printf(vars, TPLADD, "SCRIPTNAME", "scriptname: %s", xml_encode(vars, scriptname));
 #else
