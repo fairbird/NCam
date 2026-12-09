@@ -69,10 +69,52 @@ static uint8_t useLocal = 1;
 
 static int8_t httpthread_running = 0;
 static pthread_t httpthread;
-static int32_t sock;
+static int32_t sock = -1;
 #define WEBIF_MAX_WORKERS 64
+#define WEBIF_MAX_KEEPALIVE_REQS 100
+#define WEBIF_MAX_AUTH_FAILS_PER_CONN 2
+#define WEBIF_SHUTDOWN_WAIT_MS 15000
+#define WEBIF_DYNDNS_CACHE_SECS 60
 static pthread_mutex_t webif_worker_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t webif_worker_cond = PTHREAD_COND_INITIALIZER;
 static int32_t webif_active_workers = 0;
+static pthread_mutex_t webif_dyndns_lock = PTHREAD_MUTEX_INITIALIZER;
+static time_t webif_dyndns_last_resolve = 0;
+static char webif_locale_decpoint[2] = ".";
+
+static time_t webif_dyndns_now(void)
+{
+#ifdef CLOCK_MONOTONIC
+	struct timespec ts;
+	if(clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
+		{ return ts.tv_sec; }
+#endif
+	return time((time_t *)0);
+}
+
+static void webif_dyndns_invalidate(void)
+{
+	SAFE_MUTEX_LOCK(&webif_dyndns_lock);
+	webif_dyndns_last_resolve = 0;
+	SAFE_MUTEX_UNLOCK(&webif_dyndns_lock);
+}
+
+static void webif_apply_locale(void)
+{
+	char decbuf[16];
+	if(cfg.http_locale && cfg.http_locale[0])
+	{
+		setlocale(LC_NUMERIC, cfg.http_locale);
+		snprintf(decbuf, sizeof(decbuf), "%.1f", 0.0);
+		webif_locale_decpoint[0] = strchr(decbuf, ',') ? ',' : '.';
+	}
+	else
+	{
+		setlocale(LC_NUMERIC, "C");
+		webif_locale_decpoint[0] = '.';
+	}
+	webif_locale_decpoint[1] = '\0';
+}
 
 static int8_t webif_worker_acquire(void)
 {
@@ -92,6 +134,8 @@ static void webif_worker_release(void)
 	SAFE_MUTEX_LOCK(&webif_worker_lock);
 	if(webif_active_workers > 0)
 		{ webif_active_workers--; }
+	if(webif_active_workers == 0)
+		{ SAFE_COND_BROADCAST(&webif_worker_cond); }
 	SAFE_MUTEX_UNLOCK(&webif_worker_lock);
 }
 enum refreshtypes { REFR_ACCOUNTS, REFR_READERS, REFR_CLIENTS, REFR_SERVER, REFR_ANTICASC, REFR_SERVICES };
@@ -1615,10 +1659,22 @@ static bool is_ext(const char *path, const char *ext)
 static char *send_ncam_config_webif(struct templatevars *vars, struct uriparams *params)
 {
 	int32_t i;
+	bool saving = (strcmp(getParam(params, "action"), "execute") == 0 && !cfg.http_readonly);
+	char *prev_locale = (saving && cfg.http_locale) ? cs_strdup(cfg.http_locale) : NULL;
 
 	setActiveSubMenu(vars, MNU_CFG_WEBIF);
 
 	webif_save_config("webif", vars, params);
+
+	if(saving)
+	{
+		bool locale_changed = ((prev_locale == NULL) != (cfg.http_locale == NULL)) ||
+			(prev_locale && cfg.http_locale && strcmp(prev_locale, cfg.http_locale) != 0);
+		if(locale_changed)
+			{ webif_apply_locale(); }
+		webif_dyndns_invalidate();
+	}
+	NULLFREE(prev_locale);
 
 	tpl_printf(vars, TPLADD, "HTTPPORT", "%s%d", cfg.http_use_ssl ? "+" : "", cfg.http_port);
 	if(IP_ISSET(cfg.http_srvip))
@@ -10023,7 +10079,7 @@ static char *send_ncam_ghttp(struct templatevars * vars, struct uriparams * para
 }
 #endif
 
-static int8_t check_httpip(IN_ADDR_T addr)
+static int8_t check_httpip_locked(IN_ADDR_T addr)
 {
 	int8_t i = 0;
 	// check all previously dyndns resolved addresses
@@ -10037,52 +10093,83 @@ static int8_t check_httpip(IN_ADDR_T addr)
 
 static int8_t check_httpdyndns(IN_ADDR_T addr)
 {
+	time_t now;
+	int8_t i;
+	bool need_resolve = false;
+	char hosts[MAX_HTTP_DYNDNS][64];
+	IN_ADDR_T resolved[MAX_HTTP_DYNDNS];
 
-	// check all previously dyndns resolved addresses
-	if(check_httpip(addr))
-		{ return 1; }
-
-	// we are not ok, so resolve all dyndns entries into IP's - maybe outdated IP's
-
-	if(cfg.http_dyndns[0][0])
+	SAFE_MUTEX_LOCK(&webif_dyndns_lock);
+	if(check_httpip_locked(addr))
 	{
-		int8_t i = 0;
-		for(i = 0; i < MAX_HTTP_DYNDNS; i++)
-		{
-			if(cfg.http_dyndns[i][0])
-			{
-				cs_resolve((const char *)cfg.http_dyndns[i], &cfg.http_dynip[i], NULL, NULL);
-				cs_log_dbg(D_TRACE, "WebIf: httpdyndns [%d] resolved %s to %s ", i, (char *)cfg.http_dyndns[i], cs_inet_ntoa(cfg.http_dynip[i]));
-			}
-		}
+		SAFE_MUTEX_UNLOCK(&webif_dyndns_lock);
+		return 1;
 	}
-	else
+	now = webif_dyndns_now();
+	if(webif_dyndns_last_resolve == 0 || (now - webif_dyndns_last_resolve) >= WEBIF_DYNDNS_CACHE_SECS)
+	{
+		webif_dyndns_last_resolve = now;
+		need_resolve = true;
+	}
+	SAFE_MUTEX_UNLOCK(&webif_dyndns_lock);
+
+	if(!need_resolve)
+		{ return 0; }
+
+	memset(hosts, 0, sizeof(hosts));
+	memset(resolved, 0, sizeof(resolved));
+
+	cs_readlock(__func__, &http_lock);
+
+	for(i = 0; i < MAX_HTTP_DYNDNS; i++)
+	{
+		if(cfg.http_dyndns[i][0])
+			{ cs_strncpy(hosts[i], (const char *)cfg.http_dyndns[i], sizeof(hosts[i])); }
+	}
+	cs_readunlock(__func__, &http_lock);
+
+	if(!hosts[0][0])
 	{
 		cs_log_dbg(D_TRACE, "WebIf: No dyndns addresses found");
 		return 0;
 	}
 
-	// again check all dyndns resolved addresses
-	if(check_httpip(addr))
-		{ return 1; }
+	for(i = 0; i < MAX_HTTP_DYNDNS; i++)
+	{
+		if(hosts[i][0])
+		{
+			cs_resolve(hosts[i], &resolved[i], NULL, NULL);
+			cs_log_dbg(D_TRACE, "WebIf: httpdyndns [%d] resolved %s to %s ", i, hosts[i], cs_inet_ntoa(resolved[i]));
+		}
+	}
 
-	return 0;
+	SAFE_MUTEX_LOCK(&webif_dyndns_lock);
+	for(i = 0; i < MAX_HTTP_DYNDNS; i++)
+		{ IP_ASSIGN(cfg.http_dynip[i], resolved[i]); }
+	i = check_httpip_locked(addr);
+	SAFE_MUTEX_UNLOCK(&webif_dyndns_lock);
+
+	return i;
 }
 
 static int8_t check_valid_origin(IN_ADDR_T addr)
 {
+	int8_t allowed = 0;
+	bool has_dyndns = false;
 
 	// check whether requesting IP is in allowed IP ranges
-	if(check_ip(cfg.http_allowed, addr))
+	cs_readlock(__func__, &http_lock);
+	allowed = check_ip(cfg.http_allowed, addr);
+	has_dyndns = (cfg.http_dyndns[0][0] != '\0');
+	cs_readunlock(__func__, &http_lock);
+
+	if(allowed)
 		{ return 1; }
 
-	// we havn't found the requesting IP in allowed range. So we check for allowed httpdyndns as last chance
-	if(cfg.http_dyndns[0][0])
-	{
-		int8_t ok;
-		ok = check_httpdyndns(addr);
-		return ok;
-	}
+	// we haven't found the requesting IP in allowed range. So we check for allowed httpdyndns as last chance
+	if(has_dyndns)
+		{ return check_httpdyndns(addr); }
+
 	return 0;
 }
 
@@ -10474,16 +10561,20 @@ static bool webif_is_mutating_request(const char *method, enum webif_page pgidx,
 static int32_t process_request(FILE * f, IN_ADDR_T in)
 {
 	int32_t ok = 0;
+	int32_t ka_requests = 0;
+	int32_t auth_failures = 0;
 	int8_t *keepalive = (int8_t *)pthread_getspecific(getkeepalive);
 	IN_ADDR_T addr = GET_IP();
 
 	do
 	{
+		int8_t was_keepalive = *keepalive;
 #ifdef WITH_SSL
-		if(!ssl_active && *keepalive) { fflush(f); }
+		if(!ssl_active && was_keepalive) { fflush(f); }
 #else
-		if(*keepalive) { fflush(f); }
+		if(was_keepalive) { fflush(f); }
 #endif
+		*keepalive = 0;
 
 		// at this point we do all checks related origin IP, ranges and dyndns stuff
 		ok = check_valid_origin(addr);
@@ -10549,9 +10640,10 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 
 		if(!filebuf || bufsize < 1)
 		{
-			if(!*keepalive) { cs_log_dbg(D_CLIENT, "WebIf: No data received from client %s. Closing connection.", cs_inet_ntoa(addr)); }
+			if(!was_keepalive) { cs_log_dbg(D_CLIENT, "WebIf: No data received from client %s. Closing connection.", cs_inet_ntoa(addr)); }
 			return -1;
 		}
+		ka_requests++;
 
 		buf = filebuf;
 
@@ -10631,10 +10723,12 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 
 		parseParams(&params, pch);
 
+		cs_readlock(__func__, &http_lock);
 		bool has_user = (cfg.http_user != NULL);
 		bool has_pwd = (cfg.http_pwd != NULL);
 		if(has_user != has_pwd)
 		{
+			cs_readunlock(__func__, &http_lock);
 			cs_log("WebIf: access denied for %s - incomplete HTTP credentials (both httpuser and httppwd must be set)", cs_inet_ntoa(addr));
 			send_error(f, 403, "Forbidden", NULL, "Access denied.", 0);
 			NULLFREE(req_uri);
@@ -10696,11 +10790,12 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 				for(pch = str1 + 14; pch[0] != '"' && pch[0] != '\0'; ++pch) { ; }
 				if(cs_strlen(pch) > 5) { etagheader = (uint32_t)strtoul(++pch, NULL, 10); }
 			}
-			else if(len > 12 && strncasecmp(str1, "Connection: Keep-Alive", 22) == 0 && strcmp(method, "POST"))
+			else if(len > 12 && strncasecmp(str1, "Connection: Keep-Alive", 22) == 0 && strcmp(method, "POST") && !exit_oscam && ka_requests < WEBIF_MAX_KEEPALIVE_REQS)
 			{
 				*keepalive = 1;
 			}
 		}
+		cs_readunlock(__func__, &http_lock);
 		NULLFREE(req_uri);
 
 		if(webif_is_mutating_request(method, pgidx, &params)
@@ -10752,16 +10847,20 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 			if(authok != 1)
 			{
 				char *msg = "Access denied.\n";
+				auth_failures++;
+				if(auth_failures >= WEBIF_MAX_AUTH_FAILS_PER_CONN)
+					{ *keepalive = 0; }
 				send_headers(f, 401, "Unauthorized", extraheader, "text/html", 0, cs_strlen(msg), msg, 0);
 				webif_write(msg, f);
 				NULLFREE(authheader);
 				NULLFREE(filebuf);
-				if(*keepalive) {
+				if (*keepalive && !exit_oscam) {
 					continue;
 				} else {
 					return 0;
 				}
 			}
+			auth_failures = 0;
 			NULLFREE(authheader);
 		}
 		else
@@ -10772,15 +10871,21 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 		/*build page*/
 		if(pgidx == WEBIF_PAGE_CSS)
 		{
+			cs_readlock(__func__, &http_lock);
 			send_file(f, "CSS", subdir, modifiedheader, etagheader, extraheader);
+			cs_readunlock(__func__, &http_lock);
 		}
 		else if(pgidx == WEBIF_PAGE_JS)
 		{
+			cs_readlock(__func__, &http_lock);
 			send_file(f, "JS", subdir, modifiedheader, etagheader, extraheader);
+			cs_readunlock(__func__, &http_lock);
 		}
 		else if(pgidx == WEBIF_PAGE_JQUERY)
 		{
+			cs_readlock(__func__, &http_lock);
 			send_file(f, "JQ", subdir, modifiedheader, etagheader, extraheader);
+			cs_readunlock(__func__, &http_lock);
 		}
 		else if(pgidx == WEBIF_PAGE_FILES && streq(getParam(&params, "action"), "download"))
 		{
@@ -10789,6 +10894,7 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 		else
 		{
 			time_t t;
+			bool readonly_page = (pgidx == WEBIF_PAGE_IMAGE || pgidx == WEBIF_PAGE_FAVICON || pgidx == WEBIF_PAGE_GRAPH || pgidx == WEBIF_PAGE_ROBOTS);
 			struct templatevars *vars = tpl_create();
 			if(vars == NULL)
 			{
@@ -10796,6 +10902,10 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 				NULLFREE(filebuf);
 				return 0;
 			}
+
+			// WebIf allows modifying many things. Hold readlock for static/image pages and writelock for dynamic pages across cfg.http_* access.
+			if(readonly_page) { cs_readlock(__func__, &http_lock); }
+			else { cs_writelock(__func__, &http_lock); }
 
 			tpl_addVar(vars, TPLADD, "SUBDIR", subdir);
 
@@ -10823,11 +10933,9 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 					tpl_addVar(vars, TPLADD, "DETECTED_BOXTYPE", boxtype_get());
 			}
 
-			if(cfg.http_locale){
-				float decimal_point = 0.0;
-				setlocale(LC_ALL, cfg.http_locale);
-				tpl_printf(vars, TPLADD, "TMP_DECPOINT", "%.1f", decimal_point);
-				tpl_addVar(vars, TPLADD, "LOCALE_DECPOINT", strstr(tpl_getVar(vars, "TMP_DECPOINT"), ",") ? ",": ".");
+			if(cfg.http_locale && cfg.http_locale[0])
+			{
+				tpl_addVar(vars, TPLADD, "LOCALE_DECPOINT", webif_locale_decpoint);
 			}
 
 			tpl_addVar(vars, TPLADD, "HTTP_CHARSET", cfg.http_utf8 ? "UTF-8" : "ISO-8859-1");
@@ -10912,8 +11020,6 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 
 			char *result = NULL;
 
-			// WebIf allows modifying many things. Thus, all pages except images/css/static are expected to be non-threadsafe!
-			if(pgidx != WEBIF_PAGE_IMAGE && pgidx != WEBIF_PAGE_FAVICON && pgidx != WEBIF_PAGE_GRAPH && pgidx != WEBIF_PAGE_ROBOTS) { cs_writelock(__func__, &http_lock); }
 			switch(pgidx)
 			{
 			case WEBIF_PAGE_CONFIG:
@@ -11011,7 +11117,8 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 				result = send_ncam_status(vars, &params, 0);
 				break;
 			}
-			if(pgidx != WEBIF_PAGE_IMAGE && pgidx != WEBIF_PAGE_FAVICON && pgidx != WEBIF_PAGE_GRAPH && pgidx != WEBIF_PAGE_ROBOTS) { cs_writeunlock(__func__, &http_lock); }
+			if(readonly_page) { cs_readunlock(__func__, &http_lock); }
+			else { cs_writeunlock(__func__, &http_lock); }
 
 			if(result == NULL || !strcmp(result, "0") || cs_strlen(result) == 0) { send_error500(f); }
 			else if(strcmp(result, "1"))
@@ -11245,6 +11352,7 @@ static void *http_server(void *UNUSED(d))
 
 	struct SOCKADDR sin;
 	socklen_t len = 0;
+	int32_t listen_sock = -1;
 	memset(&sin, 0, sizeof(sin));
 
 	bool do_ipv6 = config_enabled(IPV6SUPPORT);
@@ -11263,7 +11371,7 @@ static void *http_server(void *UNUSED(d))
 	if(do_ipv6)
 	{
 		len = sizeof(struct sockaddr_in6);
-		if((sock = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP)) < 0)
+		if((listen_sock = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP)) < 0)
 		{
 			cs_log("HTTP Server: ERROR: Creating IPv6 socket failed! (errno=%d %s)", errno, strerror(errno));
 			cs_log("HTTP Server: Falling back to IPv4.");
@@ -11294,9 +11402,10 @@ static void *http_server(void *UNUSED(d))
 	if(!do_ipv6)
 	{
 		len = sizeof(struct sockaddr_in);
-		if((sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)) < 0)
+		if((listen_sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)) < 0)
 		{
 			cs_log("HTTP Server: ERROR: Creating socket failed! (errno=%d %s)", errno, strerror(errno));
+			free_client(cl);
 			return NULL;
 		}
 		struct sockaddr_in *ia4 = (struct sockaddr_in *)&sin;
@@ -11316,24 +11425,30 @@ static void *http_server(void *UNUSED(d))
 		ia4->sin_port = htons(cfg.http_port);
 	}
 
-	if(setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) < 0)
+	if(setsockopt(listen_sock, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) < 0)
 	{
 		cs_log("HTTP Server: Setting SO_REUSEADDR via setsockopt failed! (errno=%d %s)", errno, strerror(errno));
 	}
 
-	if(bind(sock, (struct sockaddr *)&sin, len) < 0)
+	if(bind(listen_sock, (struct sockaddr *)&sin, len) < 0)
 	{
 		cs_log("HTTP Server couldn't bind on port %d (errno=%d %s). Not starting HTTP!", cfg.http_port, errno, strerror(errno));
-		close(sock);
+		close(listen_sock);
+		free_client(cl);
 		return NULL;
 	}
 
-	if(listen(sock, SOMAXCONN) < 0)
+	if(listen(listen_sock, SOMAXCONN) < 0)
 	{
 		cs_log("HTTP Server: Call to listen() failed! (errno=%d %s)", errno, strerror(errno));
-		close(sock);
+		close(listen_sock);
+		free_client(cl);
 		return NULL;
 	}
+
+	SAFE_MUTEX_LOCK(&webif_worker_lock);
+	sock = listen_sock;
+	SAFE_MUTEX_UNLOCK(&webif_worker_lock);
 
 	IN_ADDR_T bound_ip;
 	set_null_ip(&bound_ip);
@@ -11371,7 +11486,8 @@ static void *http_server(void *UNUSED(d))
 
 	while(!exit_oscam)
 	{
-		if((s = accept(sock, (struct sockaddr *) &remote, &len)) < 0)
+		socklen_t remote_len = len;
+		if((s = accept(listen_sock, (struct sockaddr *) &remote, &remote_len)) < 0)
 		{
 			if(exit_oscam)
 				{ break; }
@@ -11392,7 +11508,8 @@ static void *http_server(void *UNUSED(d))
 				cs_sleepms(5);
 				continue;
 			}
-			getpeername(s, (struct sockaddr *) &remote, &len);
+			remote_len = len;
+			getpeername(s, (struct sockaddr *) &remote, &remote_len);
 			if(!cs_malloc(&conn, sizeof(struct s_connection)))
 			{
 				close(s);
@@ -11447,8 +11564,28 @@ static void *http_server(void *UNUSED(d))
 			}
 		}
 	}
-	// Wait a bit so that we don't close ressources while http threads are active
-	cs_sleepms(300);
+
+	SAFE_MUTEX_LOCK(&webif_worker_lock);
+	sock = -1;
+	SAFE_MUTEX_UNLOCK(&webif_worker_lock);
+	close(listen_sock);
+
+	// Wait for active HTTP worker threads to finish before freeing shared resources
+	struct timespec wait_until;
+	int32_t remaining = 0;
+	add_ms_to_timespec(&wait_until, WEBIF_SHUTDOWN_WAIT_MS);
+	SAFE_MUTEX_LOCK(&webif_worker_lock);
+	while(webif_active_workers > 0)
+	{
+		int32_t wrc = pthread_cond_timedwait(&webif_worker_cond, &webif_worker_lock, &wait_until);
+		if(wrc != 0 && wrc != EINTR)
+			{ break; }
+	}
+	remaining = webif_active_workers;
+	SAFE_MUTEX_UNLOCK(&webif_worker_lock);
+
+	if(remaining == 0)
+	{
 #ifdef WITH_SSL
 	SSL_CTX_free(ctx);
 	CRYPTO_set_dynlock_create_callback(NULL);
@@ -11461,7 +11598,11 @@ static void *http_server(void *UNUSED(d))
 #endif
 	cs_log("HTTP Server stopped");
 	free_client(cl);
-	close(sock);
+	}
+	else
+	{
+		cs_log("HTTP Server stopped (%d worker(s) still active; skipping shared resource teardown)", remaining);
+	}
 	return NULL;
 }
 
@@ -11519,6 +11660,7 @@ void webif_client_init_lastreader(struct s_client * client, ECM_REQUEST * er, st
 void webif_init(void)
 {
 	char buf[8], fname[256];
+	webif_apply_locale();
 	snprintf(buf, 8, "%'d", 7);
 	if(strcmp(buf, "7"))
 	{
@@ -11545,6 +11687,7 @@ void webif_init(void)
 	get_config_filename(fname, sizeof(fname), "ncam.srvid2");
 	use_srvid2 = file_exists(fname);
 
+	cs_pthread_cond_init(__func__, &webif_worker_lock, &webif_worker_cond);
 	if(start_thread("http", http_server, NULL, &httpthread, 0, 1) == 0)
 	{
 		httpthread_running = 1;
@@ -11553,14 +11696,29 @@ void webif_init(void)
 
 void webif_close(void)
 {
-	if(!sock)
-		{ return; }
+	int32_t listen_sock;
+	SAFE_MUTEX_LOCK(&webif_worker_lock);
+	listen_sock = sock;
+	SAFE_MUTEX_UNLOCK(&webif_worker_lock);
 
-	shutdown(sock, 2);
-	close(sock);
+	if(listen_sock >= 0)
+		{ shutdown(listen_sock, SHUT_RDWR); }
 
 	if(httpthread_running)
-		{ SAFE_THREAD_JOIN(httpthread, NULL); }
+	{
+		SAFE_THREAD_JOIN(httpthread, NULL);
+		httpthread_running = 0;
+	}
+	else if(listen_sock >= 0)
+	{
+		SAFE_MUTEX_LOCK(&webif_worker_lock);
+		if(sock >= 0)
+		{
+			close(sock);
+			sock = -1;
+		}
+		SAFE_MUTEX_UNLOCK(&webif_worker_lock);
+	}
 }
 
 #endif
