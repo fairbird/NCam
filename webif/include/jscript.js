@@ -1410,20 +1410,25 @@ function updateStatuspage(data) {
 		}
 
 		if (!is_nopoll('statuscol5')) {
-			switch (item.au) {
-			case '0':
+			if (item.au === '0') {
 				$(uid + " > td.statuscol5").text('OFF').attr('class', 'statuscol5 statuscol5OFF');
-				break;
-			case '-1':
+			} else {
+				var auLabel = (item.au === '-1') ? 'ON' : 'ACTIVE';
+				var auClass = (item.au === '-1') ? 'statuscol5 statuscol5ON' : 'statuscol5 statuscol5ACTIVE';
+				var $auSpan = $('<span>');
+				var auLines = (item.aufmt || '').split(/\r?\n|<br\s*\/?>/i);
+				for (var ai = 0; ai < auLines.length; ai++) {
+					if (auLines[ai] === '' && ai === auLines.length - 1 && auLines.length > 1) {
+						continue;
+					}
+					if (ai > 0) {
+						$auSpan.append($('<br>'));
+					}
+					$auSpan.append(document.createTextNode(auLines[ai]));
+				}
 				$(uid + " > td.statuscol5").empty().append(
-					$('<a class="tooltip" href="#">').text('ON').append($('<span>').text(item.aufmt))
-				).attr('class', 'statuscol5 statuscol5ON');
-				break;
-			default:
-				$(uid + " > td.statuscol5").empty().append(
-					$('<a class="tooltip" href="#">').text('ACTIVE').append($('<span>').text(item.aufmt))
-				).attr('class', 'statuscol5 statuscol5ACTIVE');
-				break;
+					$('<a class="tooltip" href="#">').text(auLabel).append($auSpan)
+				).attr('class', auClass);
 			}
 		}
 

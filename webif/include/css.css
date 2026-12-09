@@ -32,10 +32,10 @@
 /* **************** 1. RESET  */
 * {margin:0;padding:0}
 /* **************** 2. BASIC DIVISION PAGES */
-html,body {height:100%}
-#wrapper {display:flex;flex-direction:column;position:relative;min-height:100vh}
-#content {flex:1 0 auto;margin-bottom:0;padding:0 8px 16px}
-#footer {position:static;flex-shrink:0;width:100%;margin-top:16px}
+html,body,* html #wrapper {height:100%}
+#wrapper {position:relative;min-height:100%}
+#content {margin-bottom:0;padding:0 8px 115px}
+#footer {position:absolute;bottom:0;width:100%}
 
 /* **************** 3. BASIC SETTINGS - BODY,P,H4,LI,B */
 body {
@@ -93,17 +93,13 @@ a:link, a:visited, a:active {
 	color:#000
 }
 a:hover {
-	color:#B54A00
-}
-a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
-	outline:2px solid #B54A00;
-	outline-offset:1px
+	color:#FF9E5F
 }
 /* logpage_debugmenu.html */
 a.debugl:link, a.sizeml:link {
 	margin:0 1px
 }
-a.debugl:hover, a.debugls:hover, a.sizeml:hover, a.sizemls:hover {
+a.debugl:hover, a.debugs:hover, a.debugls:hover, a.sizeml:hover, a.sizemls:hover {
 	background-color:#A00;
 	color:#FFF
 }
@@ -172,17 +168,17 @@ form table a {
 /* **************** 5. MAIN MENU */
 #main {}
 #mainmenu {
-	min-height:27px;
+	height:27px;
 	width:auto;
 	padding-top:6px;
-	white-space:normal;
+	white-space:nowrap;
 	display:inline-block;
 	position:relative;
 	background-color:#FFF
 }
 #mainmenu li {
-	display:inline-block;
-	margin:2px;
+	display:inline;
+	margin:0 2px;
 	padding:4px 3px 3px;
 	font-size:18px;
 	font-weight:700
@@ -200,8 +196,8 @@ TD.menu_selected {color:black; background-color:#E6FEBF; font-family: Arial; fon
 /* **************** 6. SUBNAV */
 #subnav {}
 #nav {
-	min-height:22px;
-	white-space:normal
+	height:22px;
+	white-space:nowrap
 }
 #nav li {
 	display:inline-block;

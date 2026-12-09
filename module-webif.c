@@ -6138,15 +6138,19 @@ static char *send_ncam_status(struct templatevars * vars, struct uriparams * par
 							{
 								struct s_reader *rdr;
 								LL_ITER itr = ll_iter_create(cl->aureader_list);
+								int8_t first = 1;
+								const char *sep = !apicall ? "<BR>" : (apicall == 2 ? "\\n" : "\n");
 								while((rdr = ll_iter_next(&itr)))
 								{
+									const char *enc_label = webif_encode_value(vars, rdr->label, apicall);
 									if(rdr->audisabled)
-									{ tpl_printf(vars, TPLAPPEND, "CLIENTCAUHTTP", "(%s)<BR>", xml_encode(vars, rdr->label)); }
+									{ tpl_printf(vars, TPLAPPEND, "CLIENTCAUHTTP", "%s(%s)", first ? "" : sep, enc_label); }
 									else
-									{ tpl_printf(vars, TPLAPPEND, "CLIENTCAUHTTP", "%s<BR>", xml_encode(vars, rdr->label)); }
+									{ tpl_printf(vars, TPLAPPEND, "CLIENTCAUHTTP", "%s%s", first ? "" : sep, enc_label); }
+									first = 0;
 								}
 							}
-							else { tpl_addVar(vars, TPLAPPEND, "CLIENTCAUHTTP", xml_encode(vars, cl->reader->label)); }
+							else { tpl_addVar(vars, TPLAPPEND, "CLIENTCAUHTTP", webif_encode_value(vars, cl->reader->label, apicall)); }
 							tpl_addVar(vars, TPLAPPEND, "CLIENTCAUHTTP", !apicall?"</SPAN></A>":"");
 						}
 					}
