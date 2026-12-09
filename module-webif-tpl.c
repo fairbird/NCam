@@ -388,6 +388,13 @@ void tpl_clear(struct templatevars *vars)
 /* Creates a path to a template file. You need to set the resultsize to the correct size of result. */
 char *tpl_getFilePathInSubdir(const char *path, const char *subdir, const char *name, const char *ext, char *result, uint32_t resultsize)
 {
+	if(!result || resultsize == 0) { return result; }
+	result[0] = '\0';
+	if(!path || !subdir || !name || !ext) { return result; }
+	if(strchr(name, '/') || strchr(name, '\\') || strstr(name, ".."))
+		{ return result; }
+	if(subdir[0] == '/' || subdir[0] == '\\' || strstr(subdir, ".."))
+		{ return result; }
 	int path_len = cs_strlen(path);
 	const char *path_fixup = "";
 	if(path_len && path[path_len - 1] != '/')
@@ -396,7 +403,6 @@ char *tpl_getFilePathInSubdir(const char *path, const char *subdir, const char *
 	{
 		snprintf(result, resultsize, "%s%s%s%s%s", path, path_fixup, subdir, name, ext);
 	}
-	else { result[0] = '\0'; }
 	return result;
 }
 

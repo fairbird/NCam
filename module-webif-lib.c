@@ -694,9 +694,9 @@ void send_file(FILE *f, char *filename, char *subdir, time_t modifiedheader, uin
 	if(!strcmp(filename, "CSS"))
 	{
 		filename = cfg.http_css ? cfg.http_css : "";
-		if(subdir && cs_strlen(subdir) > 0)
+		if(cfg.http_tpl && cfg.http_tpl[0] && subdir && cs_strlen(subdir) > 0)
 		{
-			filename = tpl_getFilePathInSubdir(cfg.http_tpl ? cfg.http_tpl : "", subdir, "site", ".css", path, 255);
+			filename = tpl_getFilePathInSubdir(cfg.http_tpl, subdir, "site", ".css", path, sizeof(path));
 		}
 		mimetype = "text/css";
 		filen = 1;
@@ -704,38 +704,44 @@ void send_file(FILE *f, char *filename, char *subdir, time_t modifiedheader, uin
 	else if(!strcmp(filename, "JS"))
 	{
 		filename = cfg.http_jscript ? cfg.http_jscript : "";
-		if(subdir && cs_strlen(subdir) > 0)
+		if(cfg.http_tpl && cfg.http_tpl[0] && subdir && cs_strlen(subdir) > 0)
 		{
-			filename = tpl_getFilePathInSubdir(cfg.http_tpl ? cfg.http_tpl : "", subdir, "ncam", ".js", path, 255);
+			filename = tpl_getFilePathInSubdir(cfg.http_tpl, subdir, "oscam", ".js", path, sizeof(path));
 		}
 		mimetype = "text/javascript";
 		filen = 2;
 	}
 	else if(!strcmp(filename, "JQ"))
 	{
-		if(subdir && cs_strlen(subdir) > 0)
+		filename = "";
+		if(cfg.http_tpl && cfg.http_tpl[0] && subdir && cs_strlen(subdir) > 0)
 		{
-			filename = tpl_getFilePathInSubdir(cfg.http_tpl ? cfg.http_tpl : "", subdir, "jquery", ".js", path, 255);
+			filename = tpl_getFilePathInSubdir(cfg.http_tpl, subdir, "jquery", ".js", path, sizeof(path));
 		}
 		mimetype = "text/javascript";
 		filen = 3;
 	}
 
-	if(cs_strlen(filename) > 0 && file_exists(filename))
+	struct stat st;
+	if(cs_strlen(filename) > 0 && stat(filename, &st) == 0 && S_ISREG(st.st_mode))
 	{
-		struct stat st;
-		stat(filename, &st);
 		moddate = st.st_mtime;
 		// We need at least size 1 or keepalive gets problems on some browsers...
 		if(st.st_size > 0)
 		{
 			FILE *fp;
 			int32_t readen;
-			if((fp = fopen(filename, "r")) == NULL) { return; }
+			if((fp = fopen(filename, "r")) == NULL)
+			{
+				send_error500(f);
+				NULLFREE(CSS);
+				return;
+			}
 			if(!cs_malloc(&allocated, st.st_size + 1))
 			{
 				send_error500(f);
 				fclose(fp);
+				NULLFREE(CSS);
 				return;
 			}
 			if((readen = fread(allocated, 1, st.st_size, fp)) == st.st_size)
@@ -748,7 +754,7 @@ void send_file(FILE *f, char *filename, char *subdir, time_t modifiedheader, uin
 		if(filen == 1 && cfg.http_prepend_embedded_css)    // Prepend Embedded CSS
 		{
 			char separator [255];
-			snprintf(separator, 255, "\n/* Beginn embedded CSS File: %s */\n", cfg.http_css);
+			snprintf(separator, sizeof(separator), "\n/* Begin embedded CSS File: %s */\n", cfg.http_css ? cfg.http_css : filename);
 			char *oldallocated = allocated;
 			CSS = tpl_getUnparsedTpl("CSS", 1, "");
 			int32_t newsize = cs_strlen(CSS) + cs_strlen(separator) + 2;

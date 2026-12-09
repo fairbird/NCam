@@ -7950,18 +7950,18 @@ static bool webif_resolve_download_log(const char *file_param, char *targetfile,
 	if(streq(file_param, "logfile"))
 	{
 		snprintf(targetfile, targetfile_len, "%s", ESTR(cfg.logfile));
-		fallback = "oscam.log";
+		fallback = "ncam.log";
 	}
 	else if(streq(file_param, "userfile"))
 	{
 		snprintf(targetfile, targetfile_len, "%s", ESTR(cfg.usrfile));
-		fallback = "oscam-user.log";
+		fallback = "ncam-user.log";
 	}
 #ifdef CS_ANTICASC
 	else if(streq(file_param, "anticasc"))
 	{
 		snprintf(targetfile, targetfile_len, "%s", ESTR(cfg.ac_logfile));
-		fallback = "oscam-anticasc.log";
+		fallback = "ncam-anticasc.log";
 	}
 #endif
 	cs_writeunlock(__func__, &http_lock);
@@ -7988,7 +7988,7 @@ static bool webif_resolve_download_log(const char *file_param, char *targetfile,
 	return true;
 }
 
-static void send_oscam_file_download(FILE *f, struct uriparams *params, char *extraheader, int8_t *keepalive)
+static void send_ncam_file_download(FILE *f, struct uriparams *params, char *extraheader, int8_t *keepalive)
 {
 	char targetfile[256];
 	char dlname[128];
@@ -8681,6 +8681,49 @@ static bool process_single_emm(struct templatevars * vars, struct s_reader * rdr
 	tpl_addVar(vars, TPLADD, "SIZE", "0x00");
 	return false;
 }
+#define WEBIF_EMM_FILE_MAX_BYTES (1024 * 1024)
+
+static bool webif_path_in_dir(const char *real_path, const char *dir)
+{
+	if(!real_path || !dir || !dir[0]) { return false; }
+	char real_dir[PATH_MAX];
+	if(!realpath(dir, real_dir)) { return false; }
+	size_t dir_len = cs_strlen(real_dir);
+	if(dir_len == 0) { return false; }
+	if(dir_len == 1 && real_dir[0] == '/')
+		{ return real_path[0] == '/'; }
+	return strncmp(real_path, real_dir, dir_len) == 0 && real_path[dir_len] == '/';
+}
+
+static bool webif_resolve_emm_file(const char *input, char *out, size_t out_size)
+{
+	if(!input || !input[0] || !out || out_size == 0) { return false; }
+	char candidate[PATH_MAX];
+	const char *base = (cfg.emmlogdir && cfg.emmlogdir[0]) ? cfg.emmlogdir : cs_confdir;
+	if(input[0] != '/' && base && base[0])
+	{
+		size_t blen = cs_strlen(base);
+		int n = snprintf(candidate, sizeof(candidate), "%s%s%s", base, (blen > 0 && base[blen - 1] == '/') ? "" : "/", input);
+		if(n < 0 || (size_t)n >= sizeof(candidate)) { return false; }
+	}
+	else
+	{
+		cs_strncpy(candidate, input, sizeof(candidate));
+	}
+
+	char resolved[PATH_MAX];
+	if(!realpath(candidate, resolved)) { return false; }
+	if(!webif_path_in_dir(resolved, cfg.emmlogdir) && !webif_path_in_dir(resolved, cs_confdir))
+		{ return false; }
+
+	struct stat st;
+	if(stat(resolved, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 || (uint64_t)st.st_size > WEBIF_EMM_FILE_MAX_BYTES)
+		{ return false; }
+
+	if(cs_strlen(resolved) >= out_size) { return false; }
+	cs_strncpy(out, resolved, out_size);
+	return true;
+}
 
 static bool process_emm_file(struct templatevars * vars, struct s_reader * rdr, uint16_t caid, const struct s_cardsystem *csystem, const char *sFilePath)
 {
@@ -8696,10 +8739,11 @@ static bool process_emm_file(struct templatevars * vars, struct s_reader * rdr, 
 	if(NULL != rdr && NULL != sFilePath && '\0' != sFilePath[0])
 	{
 		char sMessage[128] = {0};
-		if(true == file_exists(sFilePath))
+		char resolved_path[PATH_MAX];
+		if(webif_resolve_emm_file(sFilePath, resolved_path, sizeof(resolved_path)))
 		{
 			FILE *fp;
-			if((fp = fopen(sFilePath, "r")))
+			if((fp = fopen(resolved_path, "r")))
 			{
 				char line[2048] = {'\0'};
 				uint8_t emmhex[513] = {'\0'};
@@ -8753,8 +8797,7 @@ static bool process_emm_file(struct templatevars * vars, struct s_reader * rdr, 
 		}
 		else
 		{
-			snprintf(sMessage, sizeof(sMessage), "FILE \"%s\" not found!", sFilePath);
-			tpl_addMsg(vars, sMessage);
+			tpl_addMsg(vars, "EMM file not found or not allowed (must be a regular file inside emmlogdir or config dir).");
 		}
 		bret = true;
 	}
@@ -8884,18 +8927,19 @@ static char *send_ncam_EMM(struct templatevars * vars, struct uriparams * params
 	int num_emm_types = 3;
 	int i;
 
-	emm_path = cfg.emmlogdir ? cfg.emmlogdir : cs_confdir;
+	emm_path = (cfg.emmlogdir && cfg.emmlogdir[0]) ? cfg.emmlogdir : cs_confdir;
+	size_t emm_path_len = cs_strlen(emm_path);
+	bool safe_rdr_label = (rdr && rdr->label[0] && !strchr(rdr->label, '/') && !strchr(rdr->label, '\\') && !strstr(rdr->label, ".."));
 
-	for( i = 0 ; i < num_emm_types; i++ )
+	for( i = 0 ; safe_rdr_label && i < num_emm_types; i++ )
 	{
-		snprintf(filename, sizeof(filename), "%s%s%s%s", getParam(params, "label"), "_", emm_types[i], ".log");
-		snprintf(targetfile, sizeof(targetfile), "%s%s%s", emm_path, emm_path[cs_strlen(emm_path) - 1] == '/' ? "" : "/", filename);
+		snprintf(filename, sizeof(filename), "%s_%s.log", rdr->label, emm_types[i]);
+		snprintf(targetfile, sizeof(targetfile), "%s%s%s", emm_path, (emm_path_len > 0 && emm_path[emm_path_len - 1] == '/') ? "" : "/", filename);
 		snprintf(emm_txt, sizeof(emm_txt), "%s_TXT", emm_names[i]);
 		tpl_addVar(vars, TPLADD, emm_txt, filename);
 
-		if((fp = fopen(targetfile, "r")) != NULL)
+		if(stat(targetfile, &sb) == 0 && S_ISREG(sb.st_mode) && (fp = fopen(targetfile, "r")) != NULL)
 		{
-			stat(targetfile, &sb);
 			tpl_printf(vars, TPLAPPEND, emm_txt, " (Size: %'.2f kB)", (double)sb.st_size/1024);
 
 			if(emm_max_size[i]>=0)
@@ -9619,12 +9663,41 @@ static char *send_ncam_api(struct templatevars * vars, FILE * f, struct uriparam
 	}
 }
 
+static bool webif_is_safe_image_name(const char *wanted)
+{
+	size_t len = cs_strlen(wanted);
+	size_t i;
+	if(len <= 3 || wanted[0] != 'I' || wanted[1] != 'C' || strstr(wanted, ".."))
+		{ return false; }
+	for(i = 0; i < len; ++i)
+	{
+		unsigned char c = (unsigned char)wanted[i];
+		if(!(isalnum(c) || c == '_' || c == '-' || c == '.'))
+			{ return false; }
+	}
+	return true;
+}
+
+static bool webif_is_safe_image_mime(const char *mime)
+{
+	const char *p;
+	if(!mime || strncasecmp(mime, "image/", 6) != 0 || mime[6] == '\0')
+		{ return false; }
+	for(p = mime + 6; *p; ++p)
+	{
+		unsigned char c = (unsigned char)*p;
+		if(!(isalnum(c) || c == '-' || c == '+' || c == '.'))
+			{ return false; }
+	}
+	return true;
+}
+
 static char *send_ncam_image(struct templatevars * vars, FILE * f, struct uriparams * params, char *image, time_t modifiedheader, uint32_t etagheader, char *extraheader)
 {
 	char *wanted;
 	if(image == NULL) { wanted = getParam(params, "i"); }
 	else { wanted = image; }
-	if(cs_strlen(wanted) > 3 && wanted[0] == 'I' && wanted[1] == 'C')
+	if(webif_is_safe_image_name(wanted))
 	{
 		if(etagheader == 0)
 		{
@@ -9635,11 +9708,10 @@ static char *send_ncam_image(struct templatevars * vars, FILE * f, struct uripar
 			if(tpl_path)
 			{
 				char path[255];
-				if(cs_strlen(tpl_getTplPath(wanted, tpl_path, path, 255)) > 0 && file_exists(path))
+				struct stat st;
+				if(cs_strlen(tpl_getTplPath(wanted, tpl_path, path, 255)) > 0 && stat(path, &st) == 0 && S_ISREG(st.st_mode))
 				{
-					struct stat st;
 					disktpl = 1;
-					stat(path, &st);
 					if((time_t)st.st_mtime < modifiedheader)
 					{
 						send_header304(f, extraheader);
@@ -9660,6 +9732,7 @@ static char *send_ncam_image(struct templatevars * vars, FILE * f, struct uripar
 			while(ptr[0] != ';' && ptr[0] != '\0') { ++ptr; }
 			if(ptr[0] != '\0' && ptr[1] != '\0') { ptr[0] = '\0'; }
 			else { return "0"; }
+			if(!webif_is_safe_image_mime(header + 5)) { return "0"; }
 			ptr = strstr(ptr + 1, "base64,");
 			if(ptr != NULL)
 			{
@@ -10373,7 +10446,7 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 		/* allow only alphanumeric sub-folders */
 		int32_t subdirLen = nameInUrl - path;
 		subdir[0] = '\0';
-		if(subdirLen > 0 && subdirLen < 32)
+		if(subdirLen > 1 && subdirLen < 32)
 		{
 			cs_strncpy(subdir, path + 1, subdirLen);
 
@@ -10531,7 +10604,7 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 		}
 		else if(pgidx == WEBIF_PAGE_FILES && streq(getParam(&params, "action"), "download"))
 		{
-			send_oscam_file_download(f, &params, extraheader, keepalive);
+			send_ncam_file_download(f, &params, extraheader, keepalive);
 		}
 		else
 		{

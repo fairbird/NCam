@@ -1748,6 +1748,24 @@ static int run_webif_safety_tests(void)
 			else { failures++; }
 		}
 
+		/* 7. tpl_getFilePathInSubdir rejects path traversal in name or subdir */
+		{
+			char outpath[256];
+			if(tpl_getFilePathInSubdir("/etc/tpl", "", "IC_../secret", ".tpl", outpath, sizeof(outpath))[0] != '\0'
+				|| tpl_getFilePathInSubdir("/etc/tpl", "", "IC_/sub", ".tpl", outpath, sizeof(outpath))[0] != '\0'
+				|| tpl_getFilePathInSubdir("/etc/tpl", "../etc/", "site", ".css", outpath, sizeof(outpath))[0] != '\0'
+				|| tpl_getFilePathInSubdir("/etc/tpl", "/etc/", "site", ".css", outpath, sizeof(outpath))[0] != '\0')
+			{
+				printf(" FAIL: tpl_getFilePathInSubdir allowed traversal path\n");
+				failures++;
+			}
+			if(strcmp(tpl_getFilePathInSubdir("/etc/tpl", "dark/", "site", ".css", outpath, sizeof(outpath)), "/etc/tpl/dark/site.css") != 0)
+			{
+				printf(" FAIL: tpl_getFilePathInSubdir valid path mismatch: \"%s\"\n", outpath);
+				failures++;
+			}
+		}
+
 		webif_test_remove_file(tmpdir, "T_HDR_EOF.tpl");
 		webif_test_remove_file(tmpdir, "T_HDR_SHORT.tpl");
 		webif_test_remove_file(tmpdir, "T_HDR_CHUNK.tpl");
