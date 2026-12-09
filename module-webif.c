@@ -723,9 +723,9 @@ static void webif_save_config(char *section, struct templatevars *vars, struct u
 		{
 			char *token = (*params).params[i];
 			char *value = (*params).values[i];
-			if(streq(token, "httpuser"))
+			if(strcasecmp(token, "httpuser") == 0)
 				{ new_has_user = (cs_strlen(trim(value)) > 0); }
-			else if(streq(token, "httppwd"))
+			else if(strcasecmp(token, "httppwd") == 0)
 				{ new_has_pwd = (cs_strlen(trim(value)) > 0); }
 		}
 		if(new_has_user != new_has_pwd)
@@ -10356,6 +10356,7 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 			return -1;
 		}
 		tmp = protocol + cs_strlen(protocol) + 2;
+		char *req_uri = cs_strdup(path);
 
 		pch = path;
 		/* advance pointer to beginning of query string */
@@ -10415,6 +10416,7 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 		{
 			cs_log("WebIf: access denied for %s - incomplete HTTP credentials (both httpuser and httppwd must be set)", cs_inet_ntoa(addr));
 			send_error(f, 403, "Forbidden", NULL, "Access denied.", 0);
+			NULLFREE(req_uri);
 			NULLFREE(filebuf);
 			return 0;
 		}
@@ -10444,7 +10446,7 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 					if(cs_realloc(&authheader, len + 1))
 						{ cs_strncpy(authheader, str1, len + 1); }
 				}
-				authok = check_auth(str1, method, path, addr, expectednonce, opaque);
+				authok = check_auth(str1, method, req_uri ? req_uri : path, addr, expectednonce, opaque);
 			}
 			else if(len > 40 && strncasecmp(str1, "If-Modified-Since:", 18) == 0)
 			{
@@ -10460,6 +10462,7 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 				*keepalive = 1;
 			}
 		}
+		NULLFREE(req_uri);
 
 		if(has_user && has_pwd)
 		{
@@ -10940,17 +10943,6 @@ static void *serve_process(void *conn)
 	return NULL;
 }
 
-/* Creates a random string with specified length. Note that dst must be one larger than size to hold the trailing \0*/
-static void create_rand_str(char *dst, int32_t size)
-{
-	int32_t i;
-	for(i = 0; i < size; ++i)
-	{
-		dst[i] = (rand() % 94) + 32;
-	}
-	dst[i] = '\0';
-}
-
 static void *http_server(void *UNUSED(d))
 {
 	struct s_client *cl = create_client(first_client->ip);
@@ -10962,8 +10954,8 @@ static void *http_server(void *UNUSED(d))
 
 	set_thread_name(__func__);
 
-	/* Create random string for nonce value generation */
-	create_rand_str(noncekey, 32);
+	/* Create cryptographically strong random key for nonce value generation */
+	webif_random_hex(noncekey, 16);
 
 	/* Prepare base64 decoding array */
 	b64prepare();

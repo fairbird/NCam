@@ -6,6 +6,7 @@
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 #include <openssl/err.h>
+#include <openssl/rand.h>
 #if OPENSSL_VERSION_NUMBER < 0x10100000L
 #define X509_getm_notBefore X509_get_notBefore
 #define X509_getm_notAfter X509_get_notAfter
@@ -28,6 +29,8 @@
 #define AUTHNONCEEXPIRATION 120
 /* The amount of hash buckets (based on opaque string) for better performance. */
 #define AUTHNONCEHASHBUCKETS 4
+/* Maximum number of cached nonces per hash bucket to bound memory usage. */
+#define AUTHNONCEMAXPERBUCKET 256
 /* The maximum amount of GET parameters the webserver will parse. */
 #define MAXGETPARAMS 300
 /* The refresh delay (in seconds) when stopping NCam via http. */
@@ -58,6 +61,9 @@ struct s_nonce
 {
 	char nonce[(MD5_DIGEST_LENGTH * 2) + 1];
 	char opaque[(MD5_DIGEST_LENGTH * 2) + 1];
+	IN_ADDR_T addr;
+	uint32_t max_nc;
+	uint64_t nc_bitmap;
 	time_t expirationdate;
 	time_t firstuse;
 	struct s_nonce *next;
@@ -94,6 +100,7 @@ struct pstat
 };
 
 extern time_t parse_modifiedsince(char *value);
+extern void webif_random_hex(char *dst, size_t byte_len);
 extern void calculate_opaque(IN_ADDR_T addr, char *opaque);
 extern void init_noncelocks(void);
 extern void calculate_nonce(char *nonce, char *result, char *opaque);

@@ -21,6 +21,7 @@
 #include "cscrypt/bn.h"
 #include "ncam-aes.h"
 #ifdef WEBIF
+#include "ncam-net.h"
 #include "module-webif-lib.h"
 #include "module-webif-tpl.h"
 #endif
@@ -1504,6 +1505,105 @@ static int run_webif_safety_tests(void)
 			printf(" FAIL: check_auth rc=%d opaque_hex_ok=%d\n", rc, opaque_hex_ok);
 			failures++;
 		}
+	}
+
+	printf("WebIF digest auth URI binding, nc replay window, IP binding, and bucket cap\n");
+	{
+		char *orig_user = cfg.http_user;
+		char *orig_pwd = cfg.http_pwd;
+		cfg.http_user = "testuser";
+		cfg.http_pwd = "testpass";
+
+		IN_ADDR_T addr1, addr2;
+		memset(&addr1, 0, sizeof(addr1));
+		memset(&addr2, 0, sizeof(addr2));
+		cs_inet_addr("127.0.0.1", &addr1);
+		cs_inet_addr("127.0.0.2", &addr2);
+
+		char valid_opaque[(MD5_DIGEST_LENGTH * 2) + 1];
+		char valid_nonce[(MD5_DIGEST_LENGTH * 2) + 1];
+		calculate_opaque(addr1, valid_opaque);
+		calculate_nonce(NULL, valid_nonce, valid_opaque);
+
+		const char *method = "GET";
+		const char *cnonce = "fedcba9876543210";
+		uint8_t md5tmp[MD5_DIGEST_LENGTH];
+		char a1[(MD5_DIGEST_LENGTH * 2) + 1];
+		char buf[512];
+		snprintf(buf, sizeof(buf), "%s:%s:%s", cfg.http_user, AUTHREALM, cfg.http_pwd);
+		char_to_hex(MD5((uint8_t *)buf, cs_strlen(buf), md5tmp), MD5_DIGEST_LENGTH, (uint8_t *)a1);
+
+		/* Helper lambda-style test loop for Digest calls */
+		struct digest_case
+		{
+			const char *hdr_uri;
+			const char *req_uri;
+			const char *nc;
+			IN_ADDR_T   addr;
+			int32_t     expected_rc;
+			const char *label;
+		} cases[] = {
+			/* Query-string mismatch must fail (rc=0) */
+			{ "/readers.html", "/readers.html?label=foo&action=delete", "00000001", addr1, 0, "query-string mismatch" },
+			{ "/favicon.ico",  "/?action=kill&threadid=0x1",            "00000001", addr1, 0, "root-slash replay" },
+			/* Exact match with query succeeds (rc=1) */
+			{ "/readers.html?label=foo", "/readers.html?label=foo",     "00000001", addr1, 1, "exact query match nc=1" },
+			/* Exact nc=1 replay rejected as stale (rc=2) */
+			{ "/readers.html?label=foo", "/readers.html?label=foo",     "00000001", addr1, 2, "replay nc=1" },
+			/* Parallel out-of-order nc=3 then nc=2 accepted */
+			{ "/status.html",            "/status.html",                "00000003", addr1, 1, "out-of-order nc=3" },
+			{ "/status.html",            "/status.html",                "00000002", addr1, 1, "out-of-order nc=2" },
+			/* Replay of nc=2 rejected as stale (rc=2) */
+			{ "/status.html",            "/status.html",                "00000002", addr1, 2, "replay nc=2" },
+			/* Absolute-URI form matching full request target accepted */
+			{ "http://127.0.0.1:8888/status.html?a=1", "/status.html?a=1", "00000004", addr1, 1, "absolute-URI match" },
+			/* Different client IP reusing bound nonce rejected as stale (rc=2) */
+			{ "/status.html",            "/status.html",                "00000005", addr2, 2, "different client IP" },
+		};
+
+		size_t ci;
+		for(ci = 0; ci < ARRAY_SIZE(cases); ++ci)
+		{
+			char a2[(MD5_DIGEST_LENGTH * 2) + 1];
+			char resp[(MD5_DIGEST_LENGTH * 2) + 1];
+			char authhdr[512];
+			char expectednonce[(MD5_DIGEST_LENGTH * 2) + 1];
+			char out_opaque[(MD5_DIGEST_LENGTH * 2) + 1];
+
+			snprintf(buf, sizeof(buf), "%s:%s", method, cases[ci].hdr_uri);
+			char_to_hex(MD5((uint8_t *)buf, cs_strlen(buf), md5tmp), MD5_DIGEST_LENGTH, (uint8_t *)a2);
+			snprintf(buf, sizeof(buf), "%s:%s:%s:%s:auth:%s", a1, valid_nonce, cases[ci].nc, cnonce, a2);
+			char_to_hex(MD5((uint8_t *)buf, cs_strlen(buf), md5tmp), MD5_DIGEST_LENGTH, (uint8_t *)resp);
+			snprintf(authhdr, sizeof(authhdr),
+				"Authorization: Digest username=\"%s\", realm=\"%s\", nonce=\"%s\", uri=\"%s\", response=\"%s\", qop=auth, nc=%s, cnonce=\"%s\", opaque=\"%s\"",
+				cfg.http_user, AUTHREALM, valid_nonce, cases[ci].hdr_uri, resp, cases[ci].nc, cnonce, valid_opaque);
+
+			int32_t rc = check_auth(authhdr, (char *)method, (char *)cases[ci].req_uri, cases[ci].addr, expectednonce, out_opaque);
+			if(rc != cases[ci].expected_rc)
+			{
+				printf(" FAIL: digest case \"%s\" expected rc=%d, got %d\n", cases[ci].label, cases[ci].expected_rc, rc);
+				failures++;
+			}
+		}
+
+		/* Bucket cap stress: issue more than AUTHNONCEMAXPERBUCKET nonces in one bucket */
+		int k;
+		for(k = 0; k < AUTHNONCEMAXPERBUCKET + 40; ++k)
+		{
+			char cap_opaque[(MD5_DIGEST_LENGTH * 2) + 1];
+			char cap_nonce[(MD5_DIGEST_LENGTH * 2) + 1];
+			snprintf(cap_opaque, sizeof(cap_opaque), "000000000000000000000000%08x", k);
+			calculate_nonce(NULL, cap_nonce, cap_opaque);
+			if(cs_strlen(cap_nonce) != MD5_DIGEST_LENGTH * 2)
+			{
+				printf(" FAIL: bucket cap nonce generation failed at k=%d\n", k);
+				failures++;
+				break;
+			}
+		}
+
+		cfg.http_user = orig_user;
+		cfg.http_pwd = orig_pwd;
 	}
 
 	printf("WebIF template header stripping, loop termination, and recursion limits\n");
