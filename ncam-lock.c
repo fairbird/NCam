@@ -51,11 +51,18 @@ void cs_lock_destroy(const char *pn, CS_MUTEX_LOCK *l)
 
 	// Do not destroy when having pending locks!
 	int32_t n = (l->timeout / 10) + 2;
-	while((--n > 0) && (l->writelock || l->readlock)) { cs_sleepms(10); }
+	while(--n > 0)
+	{
+		SAFE_MUTEX_LOCK_R(&l->lock, pn);
+		int32_t busy = (l->writelock || l->readlock || l->writewait || l->readwait);
+		SAFE_MUTEX_UNLOCK_R(&l->lock, pn);
+		if(!busy) { break; }
+		cs_sleepms(10);
+	}
 
-	cs_rwlock_int(pn, l, WRITELOCK);
+	SAFE_MUTEX_LOCK_R(&l->lock, pn);
 	l->flag++; // No new unlocks!
-	cs_rwunlock_int(pn, l, WRITELOCK);
+	SAFE_MUTEX_UNLOCK_R(&l->lock, pn);
 
 #ifdef WITH_DEBUG
 	if(!n && old_name != LOG_LIST)
@@ -73,7 +80,7 @@ void cs_lock_destroy(const char *pn, CS_MUTEX_LOCK *l)
 void cs_rwlock_int(const char *n, CS_MUTEX_LOCK *l, int8_t type)
 {
 	struct timespec ts;
-	int8_t ret = 0;
+	int ret = 0;
 
 	if(!l || !l->name || l->flag)
 		{ return; }
@@ -81,20 +88,25 @@ void cs_rwlock_int(const char *n, CS_MUTEX_LOCK *l, int8_t type)
 	SAFE_MUTEX_LOCK_R(&l->lock, n);
 
 	add_ms_to_timespec(&ts, l->timeout * 1000);
-	ts.tv_nsec = 0; // 100% resemble previous code, I consider it wrong
 	if(type == WRITELOCK)
 	{
-		l->writelock++;
-		// if read- or writelock is busy, wait for unlock
-		if(l->writelock > 1 || l->readlock > 0)
+		l->writewait++;
+		// Wait until no active reader or writer holds the lock.
+		while((l->writelock > 0 || l->readlock > 0) && ret == 0)
 			{ ret = pthread_cond_timedwait(&l->writecond, &l->lock, &ts); }
+		l->writewait--;
+		if(ret == 0)
+			{ l->writelock = 1; }
 	}
 	else
 	{
-		l->readlock++;
-		// if writelock is busy, wait for unlock
-		if(l->writelock > 0)
+		l->readwait++;
+		// Wait while a writer is active or waiting (writer priority).
+		while((l->writelock > 0 || l->writewait > 0) && ret == 0)
 			{ ret = pthread_cond_timedwait(&l->readcond, &l->lock, &ts); }
+		l->readwait--;
+		if(ret == 0)
+			{ l->readlock++; }
 	}
 
 	if(ret > 0)
@@ -119,7 +131,7 @@ void cs_rwlock_int(const char *n, CS_MUTEX_LOCK *l, int8_t type)
 void cs_rwlock_int_nolog(const char *n, CS_MUTEX_LOCK *l, int8_t type)
 {
 	struct timespec ts;
-	int8_t ret = 0;
+	int ret = 0;
 
 	if(!l || !l->name || l->flag)
 		{ return; }
@@ -127,13 +139,15 @@ void cs_rwlock_int_nolog(const char *n, CS_MUTEX_LOCK *l, int8_t type)
 	SAFE_MUTEX_LOCK_NOLOG_R(&l->lock, n);
 
 	add_ms_to_timespec(&ts, l->timeout * 1000);
-	ts.tv_nsec = 0; // 100% resemble previous code, I consider it wrong
 	if(type == WRITELOCK)
 	{
-		l->writelock++;
-		// if read- or writelock is busy, wait for unlock
-		if(l->writelock > 1 || l->readlock > 0)
-			{ ret = pthread_cond_timedwait(&l->writecond, &l->lock, &ts); }
+		l->readwait++;
+		// Wait while a writer is active or waiting (writer priority).
+		while((l->writelock > 0 || l->writewait > 0) && ret == 0)
+			{ ret = pthread_cond_timedwait(&l->readcond, &l->lock, &ts); }
+		l->readwait--;
+		if(ret == 0)
+			{ l->readlock++; }
 	}
 	else
 	{
@@ -177,11 +191,11 @@ void cs_rwunlock_int(const char *n, CS_MUTEX_LOCK *l, int8_t type)
 	if(l->writelock < 0) { l->writelock = 0; }
 	if(l->readlock < 0) { l->readlock = 0; }
 
-	// waiting writelocks always have priority. If one is waiting, signal it
-	if(l->writelock)
+	// Waiting writelocks have priority, but only once no reader or writer is active.
+	if(l->writewait > 0 && l->writelock == 0 && l->readlock == 0)
 		{ SAFE_COND_SIGNAL_R(&l->writecond, n); }
-	// Otherwise signal a waiting readlock (if any)
-	else if(l->readlock && type != READLOCK)
+	// Otherwise, if no writer is active or waiting, wake all waiting readlocks.
+	else if(l->readwait > 0 && l->writelock == 0 && l->writewait == 0)
 		{ SAFE_COND_BROADCAST_R(&l->readcond, n); }
 
 	SAFE_MUTEX_UNLOCK_R(&l->lock, n);
@@ -212,11 +226,11 @@ void cs_rwunlock_int_nolog(const char *n, CS_MUTEX_LOCK *l, int8_t type)
 	if(l->writelock < 0) { l->writelock = 0; }
 	if(l->readlock < 0) { l->readlock = 0; }
 
-	// waiting writelocks always have priority. If one is waiting, signal it
-	if(l->writelock)
+	// Waiting writelocks have priority, but only once no reader or writer is active.
+	if(l->writewait > 0 && l->writelock == 0 && l->readlock == 0)
 		{ SAFE_COND_SIGNAL_R(&l->writecond, n); }
-	// Otherwise signal a waiting readlock (if any)
-	else if(l->readlock && type != READLOCK)
+	// Otherwise, if no writer is active or waiting, wake all waiting readlocks.
+	else if(l->readwait > 0 && l->writelock == 0 && l->writewait == 0)
 		{ SAFE_COND_BROADCAST_R(&l->readcond, n); }
 
 	SAFE_MUTEX_UNLOCK_NOLOG_R(&l->lock, n);
@@ -243,14 +257,14 @@ int8_t cs_try_rwlock_int(const char *n, CS_MUTEX_LOCK *l, int8_t type)
 
 	if(type == WRITELOCK)
 	{
-		if(l->writelock || l->readlock)
+		if(l->writelock || l->readlock || l->writewait)
 			{ status = 1; }
 		else
-			{ l->writelock++; }
+			{ l->writelock = 1; }
 	}
 	else
 	{
-		if(l->writelock)
+		if(l->writelock || l->writewait)
 			{ status = 1; }
 		else
 			{ l->readlock++; }

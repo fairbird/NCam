@@ -729,6 +729,7 @@ typedef struct cs_mutexlock
 	const char      *name;
 	int8_t          flag;
 	int16_t         writelock, readlock;
+	int16_t		writewait, readwait;
 } CS_MUTEX_LOCK;
 
 #include "ncam-llist.h"

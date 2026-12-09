@@ -6,6 +6,7 @@
 #include "globals.h"
 
 #include "ncam-array.h"
+#include "ncam-lock.h"
 #include "ncam-string.h"
 #include "ncam-conf-chk.h"
 #include "ncam-conf-mk.h"
@@ -1872,6 +1873,113 @@ static int run_webif_safety_tests(void)
 }
 #endif
 
+struct rwlock_test_ctx
+{
+	CS_MUTEX_LOCK lock;
+	int32_t active_readers;
+	int32_t active_writers;
+	int32_t violations;
+	uint64_t shared_a;
+	uint64_t shared_b;
+};
+
+static void *rwlock_test_reader(void *arg)
+{
+	struct rwlock_test_ctx *ctx = (struct rwlock_test_ctx *)arg;
+	int32_t i;
+	for(i = 0; i < 400; i++)
+	{
+		cs_readlock(__func__, &ctx->lock);
+		__atomic_fetch_add(&ctx->active_readers, 1, __ATOMIC_SEQ_CST);
+		if(__atomic_load_n(&ctx->active_writers, __ATOMIC_SEQ_CST) != 0)
+			{ __atomic_fetch_add(&ctx->violations, 1, __ATOMIC_SEQ_CST); }
+		if(ctx->shared_a != ctx->shared_b)
+			{ __atomic_fetch_add(&ctx->violations, 1, __ATOMIC_SEQ_CST); }
+		sched_yield();
+		__atomic_fetch_sub(&ctx->active_readers, 1, __ATOMIC_SEQ_CST);
+		cs_readunlock(__func__, &ctx->lock);
+	}
+	return NULL;
+}
+
+static void *rwlock_test_writer(void *arg)
+{
+	struct rwlock_test_ctx *ctx = (struct rwlock_test_ctx *)arg;
+	int32_t i;
+	for(i = 0; i < 200; i++)
+	{
+		if(i & 1)
+			{ cs_writelock_nolog(__func__, &ctx->lock); }
+		else
+			{ cs_writelock(__func__, &ctx->lock); }
+
+		int32_t w = __atomic_add_fetch(&ctx->active_writers, 1, __ATOMIC_SEQ_CST);
+		int32_t r = __atomic_load_n(&ctx->active_readers, __ATOMIC_SEQ_CST);
+		if(w != 1 || r != 0)
+			{ __atomic_fetch_add(&ctx->violations, 1, __ATOMIC_SEQ_CST); }
+
+		ctx->shared_a++;
+		sched_yield();
+		ctx->shared_b++;
+		if(ctx->shared_a != ctx->shared_b)
+			{ __atomic_fetch_add(&ctx->violations, 1, __ATOMIC_SEQ_CST); }
+
+		__atomic_fetch_sub(&ctx->active_writers, 1, __ATOMIC_SEQ_CST);
+		if(i & 1)
+			{ cs_writeunlock_nolog(__func__, &ctx->lock); }
+		else
+			{ cs_writeunlock(__func__, &ctx->lock); }
+	}
+	return NULL;
+}
+
+static int32_t run_rwlock_tests(void)
+{
+	int32_t failures = 0;
+	struct rwlock_test_ctx ctx;
+	memset(&ctx, 0, sizeof(ctx));
+	cs_lock_create(__func__, &ctx.lock, "test_rwlock", 5000);
+
+	printf("CS_MUTEX_LOCK rwlock mutual exclusion and try-lock tests\n");
+
+	// Verify try-lock semantics
+	if(cs_try_readlock(__func__, &ctx.lock) != 0) { failures++; }
+	if(cs_try_readlock(__func__, &ctx.lock) != 0) { failures++; }
+	if(cs_try_writelock(__func__, &ctx.lock) == 0) { failures++; }
+	cs_readunlock(__func__, &ctx.lock);
+	if(cs_try_writelock(__func__, &ctx.lock) == 0) { failures++; }
+	cs_readunlock(__func__, &ctx.lock);
+
+	if(cs_try_writelock(__func__, &ctx.lock) != 0) { failures++; }
+	if(cs_try_readlock(__func__, &ctx.lock) == 0) { failures++; }
+	if(cs_try_writelock(__func__, &ctx.lock) == 0) { failures++; }
+	cs_writeunlock(__func__, &ctx.lock);
+
+	// Concurrent readers + writers stress test
+	pthread_t readers[4], writers[4];
+	int32_t i;
+	for(i = 0; i < 4; i++)
+	{
+		if(pthread_create(&readers[i], NULL, rwlock_test_reader, &ctx) != 0) { failures++; }
+		if(pthread_create(&writers[i], NULL, rwlock_test_writer, &ctx) != 0) { failures++; }
+	}
+	for(i = 0; i < 4; i++)
+	{
+		pthread_join(readers[i], NULL);
+		pthread_join(writers[i], NULL);
+	}
+
+	if(ctx.violations != 0 || ctx.shared_a != 800 || ctx.shared_b != 800)
+	{
+		printf("  FAIL: violations=%d shared_a=%" PRIu64 " shared_b=%" PRIu64 "\n",
+			ctx.violations, ctx.shared_a, ctx.shared_b);
+		failures++;
+	}
+
+	cs_lock_destroy(__func__, &ctx.lock);
+	return failures;
+}
+
 int run_all_tests(void)
 {
 	int failures = 0;
@@ -2127,6 +2235,7 @@ int run_all_tests(void)
 	failures += run_parser_test(&caidtab_test);
 
 	failures += run_crypto_tests();
+	failures += run_rwlock_tests();
 #ifdef WEBIF
 	failures += run_webif_safety_tests();
 #endif
