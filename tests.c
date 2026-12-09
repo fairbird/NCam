@@ -2020,6 +2020,26 @@ static int run_mk_t_tests(void)
 	return failures;
 }
 
+static int run_b2i_tests(void)
+{
+	int failures = 0;
+	const uint8_t hi[] = { 0x93, 0xAB, 0xCD, 0xEF };
+	const uint8_t ff[] = { 0xFF, 0xFF, 0xFF, 0xFF };
+
+	printf("b2i unsigned byte-to-integer conversion tests\n");
+
+	if(b2i(4, NULL) != 0) { failures++; }
+	if(b2i(1, hi) != 0x93U) { failures++; }
+	if(b2i(2, hi) != 0x93ABU) { failures++; }
+	if(b2i(3, hi) != 0x93ABCDU) { failures++; }
+	if(b2i(4, hi) != 0x93ABCDEFU) { failures++; }
+	if(b2i(4, ff) != 0xFFFFFFFFU) { failures++; }
+
+	if(failures)
+		{ printf("  FAIL: b2i conversion mismatch\n"); }
+	return failures;
+}
+
 int run_all_tests(void)
 {
 	int failures = 0;
@@ -2275,6 +2295,7 @@ int run_all_tests(void)
 	failures += run_parser_test(&caidtab_test);
 
 	failures += run_mk_t_tests();
+	failures += run_b2i_tests();
 	failures += run_crypto_tests();
 	failures += run_rwlock_tests();
 #ifdef WEBIF

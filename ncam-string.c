@@ -438,13 +438,13 @@ uint32_t b2i(int32_t n, const uint8_t *b)
 		case 1:
 			return b[0];
 		case 2:
-			return (b[0] << 8) | b[1];
+			return ((uint32_t)b[0] << 8) | b[1];
 
 		case 3:
-			return (b[0] << 16) | (b[1] << 8) | b[2];
+			return ((uint32_t)b[0] << 16) | ((uint32_t)b[1] << 8) | b[2];
 
 		case 4:
-			return ((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]) & 0xffffffffL;
+			return ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) | ((uint32_t)b[2] << 8) | b[3];
 
 		default:
 			cs_log("Error in b2i, n=%i", n);
