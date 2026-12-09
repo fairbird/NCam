@@ -4023,9 +4023,20 @@ static char *send_ncam_user_config_edit(struct templatevars *vars, struct uripar
 		}
 	}
 
-	// Create a new user if it doesn't yet
+	// Create a new user only on explicit mutating actions (not bare GET)
 	if(account == NULL)
 	{
+		const char *req_action = getParam(params, "action");
+		if(strcmp(req_action, "Add") != 0 && strcmp(req_action, "Save") != 0 && strcmp(req_action, "Save As") != 0)
+		{
+			if(apicall)
+			{
+				tpl_addVar(vars, TPLADD, "APIERRORMESSAGE", "user not exist");
+				return tpl_getTpl(vars, "APIERROR");
+			}
+			tpl_addMsg(vars, "User does not exist!");
+			return send_ncam_user_config(vars, params, 0);
+		}
 		if(cfg.http_readonly)
 		{
 			if(apicall)
@@ -7341,6 +7352,12 @@ static char *send_ncam_services_edit(struct templatevars * vars, struct uriparam
 
 	if(sidtab == NULL)
 	{
+		const char *req_action = getParam(params, "action");
+		if(strcmp(req_action, "Add") != 0 && strcmp(req_action, "Save") != 0)
+		{
+			tpl_addMsg(vars, "Service does not exist!");
+			return send_ncam_services(vars, params);
+		}
 		if(webif_deny_readonly(vars))
 		{
 #ifdef CS_CACHEEX_AIO
@@ -10616,6 +10633,53 @@ static bool webif_is_valid_jsonp_callback(const char *cb)
 	return true;
 }
 
+static bool webif_is_mutating_request(const char *method, enum webif_page pgidx, struct uriparams *params)
+{
+	const char *action;
+	const char *button;
+	const char *part;
+
+	if(strcmp(method, "GET") != 0 && strcmp(method, "HEAD") != 0)
+		{ return true; }
+
+	switch(pgidx)
+	{
+	case WEBIF_PAGE_SAVETEMPLATES:
+	case WEBIF_PAGE_SCRIPT:
+	case WEBIF_PAGE_EMM_RUNNING:
+	case WEBIF_PAGE_GHTTP:
+		return true;
+	default:
+		break;
+	}
+
+	action = getParam(params, "action");
+	if(action[0] != '\0' && strcmp(action, "edit") != 0)
+		{ return true; }
+
+	button = getParam(params, "button");
+	if(button[0] != '\0' && pgidx != WEBIF_PAGE_ENTITLEMENTS)
+		{ return true; }
+
+	if(getParam(params, "clear")[0] != '\0'
+		|| getParam(params, "stoplog")[0] != '\0'
+		|| getParam(params, "stopusrlog")[0] != '\0'
+		|| getParam(params, "debug")[0] != '\0')
+		{ return true; }
+
+	if(pgidx == WEBIF_PAGE_API_XML || pgidx == WEBIF_PAGE_API_JSON)
+	{
+		part = getParam(params, "part");
+		if(strcmp(part, "sendcmd") == 0
+			|| strcmp(part, "shutdown") == 0
+			|| strcmp(part, "restart") == 0
+			|| strcmp(part, "reload") == 0)
+			{ return true; }
+	}
+
+	return false;
+}
+
 static int32_t process_request(FILE * f, IN_ADDR_T in)
 {
 	int32_t ok = 0;
@@ -10789,6 +10853,9 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 		if(!has_user && !has_pwd)
 			{ authok = 1; }
 
+		const char *req_host = NULL, *req_origin = NULL, *req_fetch_site = NULL;
+		bool csrf_header_dup = false;
+
 		for(str1 = strtok_r(tmp, "\n", &saveptr1); str1; str1 = strtok_r(NULL, "\n", &saveptr1))
 		{
 			len = cs_strlen(str1);
@@ -10799,13 +10866,28 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 			}
 			if(len == 0)
 			{
-				if(strcmp(method, "POST") == 0)
+				if(strcmp(method, "POST") == 0 && saveptr1)
 				{
-					parseParams(&params, str1 + 2);
+					parseParams(&params, saveptr1);
 				}
 				break;
 			}
-			if(!authok && len > 50 && strncasecmp(str1, "Authorization:", 14) == 0 && strstr(str1, "Digest") != NULL)
+			if(len >= 5 && strncasecmp(str1, "Host:", 5) == 0)
+			{
+				if(req_host) { csrf_header_dup = true; }
+				else { req_host = str1 + 5; }
+			}
+			else if(len >= 7 && strncasecmp(str1, "Origin:", 7) == 0)
+			{
+				if(req_origin) { csrf_header_dup = true; }
+				else { req_origin = str1 + 7; }
+			}
+			else if(len >= 15 && strncasecmp(str1, "Sec-Fetch-Site:", 15) == 0)
+			{
+				if(req_fetch_site) { csrf_header_dup = true; }
+				else { req_fetch_site = str1 + 15; }
+			}
+			else if(!authok && len > 50 && strncasecmp(str1, "Authorization:", 14) == 0 && strstr(str1, "Digest") != NULL)
 			{
 				if(cs_dblevel & D_CLIENT)
 				{
@@ -10829,6 +10911,20 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 			}
 		}
 		NULLFREE(req_uri);
+
+		if(webif_is_mutating_request(method, pgidx, &params)
+			&& (csrf_header_dup || !webif_check_csrf_origin(req_host, req_origin, req_fetch_site)))
+		{
+			cs_log("WebIf: blocked cross-site %s request to %s from %s (Origin=%s Sec-Fetch-Site=%s)",
+				method, nameInUrl, cs_inet_ntoa(addr),
+				req_origin ? req_origin : "-",
+				req_fetch_site ? req_fetch_site : "-");
+			*keepalive = 0;
+			send_error(f, 403, "Forbidden", NULL, "Cross-site request blocked.", 0);
+			NULLFREE(authheader);
+			NULLFREE(filebuf);
+			return 0;
+		}
 
 		if(has_user && has_pwd)
 		{

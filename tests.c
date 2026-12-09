@@ -1817,6 +1817,46 @@ static int run_webif_safety_tests(void)
 			else { failures++; }
 		}
 
+		/* 9. webif_check_csrf_origin() browser-header CSRF checks (Option A) */
+		{
+			/* Non-browser clients without Origin / Sec-Fetch-Site remain allowed */
+			if(!webif_check_csrf_origin("ncam.local:8888", NULL, NULL)
+				|| !webif_check_csrf_origin(NULL, NULL, NULL)
+				|| !webif_check_csrf_origin("127.0.0.1:8888", NULL, "same-origin")
+				|| !webif_check_csrf_origin("127.0.0.1:8888", NULL, "same-site")
+				|| !webif_check_csrf_origin("127.0.0.1:8888", NULL, "none"))
+			{
+				printf(" FAIL: webif_check_csrf_origin rejected valid non-cross-site request\n");
+				failures++;
+			}
+			/* Matching Origin + Host (including case, IPv6, and default ports) */
+			if(!webif_check_csrf_origin("ncam.local:8888", "http://NCAM.LOCAL:8888", "same-origin")
+				|| !webif_check_csrf_origin("ncam.local:80", "http://ncam.local", "same-origin")
+				|| !webif_check_csrf_origin("ncam.local", "http://ncam.local:80", "same-origin")
+				|| !webif_check_csrf_origin("ncam.local:443", "https://ncam.local", "same-origin")
+				|| !webif_check_csrf_origin("[::1]:8888", "https://[::1]:8888", "same-origin")
+				|| !webif_check_csrf_origin("[::1]", "https://[::1]:443", "same-origin"))
+			{
+				printf(" FAIL: webif_check_csrf_origin rejected matching Origin/Host\n");
+				failures++;
+			}
+			/* Cross-site Sec-Fetch-Site, null Origin, or mismatched Origin must be blocked */
+			if(webif_check_csrf_origin("ncam.local:8888", "http://ncam.local:8888", "cross-site")
+				|| webif_check_csrf_origin("ncam.local:8888", NULL, "cross-site")
+				|| webif_check_csrf_origin("ncam.local:8888", "null", "same-origin")
+				|| webif_check_csrf_origin("ncam.local:8888", "http://evil.example:8888", "same-origin")
+				|| webif_check_csrf_origin("ncam.local:8888", "http://ncam.local:9999", "same-origin")
+				|| webif_check_csrf_origin("ncam.local:80", "https://ncam.local", "same-origin")
+				|| webif_check_csrf_origin(NULL, "http://ncam.local:8888", "same-origin")
+				|| webif_check_csrf_origin("ncam.local:8888", "javascript://ncam.local:8888", "same-origin")
+				|| webif_check_csrf_origin("ncam.local:8888", "http://ncam.local:8888/path", "same-origin")
+				|| webif_check_csrf_origin("ncam.local:8888", "http://user@ncam.local:8888", "same-origin"))
+			{
+				printf(" FAIL: webif_check_csrf_origin allowed cross-site/invalid request\n");
+				failures++;
+			}
+		}
+
 		webif_test_remove_file(tmpdir, "T_HDR_EOF.tpl");
 		webif_test_remove_file(tmpdir, "T_HDR_SHORT.tpl");
 		webif_test_remove_file(tmpdir, "T_HDR_CHUNK.tpl");

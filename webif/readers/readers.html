@@ -26,9 +26,9 @@
 		</UL>
 	</DIV>
 	<DIV ID="newinsert">
-		<form action="readerconfig.html" method="get" name="new_insert" onsubmit="return chkinsert(document.new_insert.label.value)">
+		<form action="readerconfig.html" method="post" name="new_insert" onsubmit="return chkinsert(document.new_insert.label.value)">
 			<TABLE CLASS="readers">
-				<TR><TH>NEW Reader Label: <input type="text" name="label" value="##NEXTREADER##">  Protocol: <select name="protocol">##ADDPROTOCOL##</select><input type="submit" name="action" value="Add" title="Add New Reader"></TH></TR>
+				<TR><TH>NEW Reader Label: <input type="text" name="label" value="##NEXTREADER##">  Protocol: <select name="protocol">##ADDPROTOCOL##</select><input type="submit" name="action" value="Add" title="Add New Reader" ##BTNDISABLED##></TH></TR>
 			</TABLE>
 		</form>
 	</DIV>

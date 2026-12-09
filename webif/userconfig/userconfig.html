@@ -113,9 +113,9 @@
 	</DIV>
 ##TPLMESSAGE##
 	<DIV ID="newinsert">
-		<form action="user_edit.html" method="get" name="new_insert" onsubmit="return chkinsert(document.new_insert.user.value)">
+		<form action="user_edit.html" method="post" name="new_insert" onsubmit="return chkinsert(document.new_insert.user.value)">
 		<TABLE CLASS="users">
-			<TR><TH>New User: <input name="user" type="text"><input type="submit" value="Add" title="Add New User"></TH></TR>
+			<TR><TH>New User: <input name="user" type="text"><input type="submit" name="action" value="Add" title="Add New User" ##BTNDISABLED##></TH></TR>
 		</TABLE>
 		</form>
 	</DIV>

@@ -709,7 +709,7 @@ void send_file(FILE *f, char *filename, char *subdir, time_t modifiedheader, uin
 		filename = cfg.http_jscript ? cfg.http_jscript : "";
 		if(cfg.http_tpl && cfg.http_tpl[0] && subdir && cs_strlen(subdir) > 0)
 		{
-			filename = tpl_getFilePathInSubdir(cfg.http_tpl, subdir, "oscam", ".js", path, sizeof(path));
+			filename = tpl_getFilePathInSubdir(cfg.http_tpl, subdir, "ncam", ".js", path, sizeof(path));
 		}
 		mimetype = "text/javascript";
 		filen = 2;
@@ -874,6 +874,109 @@ void parseParams(struct uriparams *params, char *pch)
 		urldecode(pch2);
 		params->values[params->paramcount - 1] = pch2;
 	}
+}
+
+static void webif_trim_ows(const char *s, const char **out_start, size_t *out_len)
+{
+	const char *p = s;
+	size_t len;
+	if(!p)
+	{
+		*out_start = NULL;
+		*out_len = 0;
+		return;
+	}
+	while(*p == ' ' || *p == '\t') { p++; }
+	len = strlen(p);
+	while(len > 0 && (p[len - 1] == ' ' || p[len - 1] == '\t')) { len--; }
+	*out_start = p;
+	*out_len = len;
+}
+
+static bool webif_authority_valid(const char *s, size_t len)
+{
+	size_t i;
+	if(!s || len == 0) { return false; }
+	for(i = 0; i < len; i++)
+	{
+		unsigned char c = (unsigned char)s[i];
+		if(c <= 0x20 || c >= 0x7f || c == '/' || c == '?' || c == '#' || c == '@')
+			{ return false; }
+	}
+	return true;
+}
+
+static size_t webif_strip_default_port(const char *s, size_t len, const char *port_suffix, size_t suffix_len)
+{
+	size_t prefix_len;
+	if(len <= suffix_len || memcmp(s + len - suffix_len, port_suffix, suffix_len) != 0)
+		{ return len; }
+	prefix_len = len - suffix_len;
+	/* Only strip if bracketed IPv6 ([::1]:80) or no earlier ':' exists in host */
+	if(s[prefix_len - 1] == ']' || memchr(s, ':', prefix_len) == NULL)
+		{ return prefix_len; }
+	return len;
+}
+
+/*
+ * Browser-header CSRF guard (Option A):
+ * - Reject Sec-Fetch-Site: cross-site.
+ * - When Origin is present, reject "null", invalid schemes, or any authority
+ *   that does not match Host (case-insensitively, normalizing default ports).
+ * - Allow requests without browser Origin/Sec-Fetch-Site headers so non-browser
+ *   clients (curl, dashboards, Enigma2 plugins) remain compatible.
+ */
+bool webif_check_csrf_origin(const char *host, const char *origin, const char *fetch_site)
+{
+	const char *fs_start, *or_start, *h_start;
+	size_t fs_len, or_len, h_len;
+
+	webif_trim_ows(fetch_site, &fs_start, &fs_len);
+	if(fs_len == 10 && strncasecmp(fs_start, "cross-site", 10) == 0)
+		{ return false; }
+
+	webif_trim_ows(origin, &or_start, &or_len);
+	if(or_len > 0)
+	{
+		const char *auth;
+		size_t auth_len;
+		const char *def_port;
+		size_t def_port_len;
+
+		if(or_len == 4 && strncasecmp(or_start, "null", 4) == 0)
+			{ return false; }
+
+		if(or_len > 7 && strncasecmp(or_start, "http://", 7) == 0)
+		{
+			auth = or_start + 7;
+			auth_len = or_len - 7;
+			def_port = ":80";
+			def_port_len = 3;
+		}
+		else if(or_len > 8 && strncasecmp(or_start, "https://", 8) == 0)
+		{
+			auth = or_start + 8;
+			auth_len = or_len - 8;
+			def_port = ":443";
+			def_port_len = 4;
+		}
+		else
+		{
+			return false;
+		}
+
+		webif_trim_ows(host, &h_start, &h_len);
+		if(!webif_authority_valid(auth, auth_len) || !webif_authority_valid(h_start, h_len))
+			{ return false; }
+
+		auth_len = webif_strip_default_port(auth, auth_len, def_port, def_port_len);
+		h_len = webif_strip_default_port(h_start, h_len, def_port, def_port_len);
+
+		if(auth_len != h_len || strncasecmp(auth, h_start, auth_len) != 0)
+			{ return false; }
+	}
+
+	return true;
 }
 
 /* Returns the value of the parameter called name or an empty string if it doesn't exist. */

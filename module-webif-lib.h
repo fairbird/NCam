@@ -114,6 +114,7 @@ extern void send_error(FILE *f, int32_t status, char *title, char *extra, char *
 extern void send_error500(FILE *f);
 extern void send_header304(FILE *f, char *extraheader);
 extern void send_file(FILE *f, char *filename, char *subdir, time_t modifiedheader, uint32_t etagheader, char *extraheader);
+extern bool webif_check_csrf_origin(const char *host, const char *origin, const char *fetch_site);
 extern void urldecode(char *s);
 extern void parseParams(struct uriparams *params, char *pch);
 extern char *getParam(struct uriparams *params, char *name);
