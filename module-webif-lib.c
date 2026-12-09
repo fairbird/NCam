@@ -646,7 +646,7 @@ void send_headers(FILE *f, int32_t status, char *title, char *extra, char *mime,
 	webif_buf_appendf(&pos, &rem, "Date: %s\r\n", timebuf);
 	webif_buf_appendf(&pos, &rem, "X-Content-Type-Options: nosniff\r\n");
 	webif_buf_appendf(&pos, &rem, "X-Frame-Options: SAMEORIGIN\r\n");
-	webif_buf_appendf(&pos, &rem, "Referrer-Policy: no-referrer\r\n");
+	webif_buf_appendf(&pos, &rem, "Referrer-Policy: same-origin\r\n");
 
 	if(extra)
 		{ webif_buf_appendf(&pos, &rem, "%s\r\n", extra); }
@@ -952,7 +952,9 @@ static size_t webif_strip_default_port(const char *s, size_t len, const char *po
 /*
  * Browser-header CSRF guard (Option A):
  * - Reject Sec-Fetch-Site: cross-site.
- * - When Origin is present, reject "null", invalid schemes, or any authority
+ * - When Origin is present, reject "null" (unless Sec-Fetch-Site is explicitly
+ *   "same-origin", as Firefox/Safari emit Origin: null under reverse proxies
+ *   setting Referrer-Policy: no-referrer), invalid schemes, or any authority
  *   that does not match Host (case-insensitively, normalizing default ports).
  * - Allow requests without browser Origin/Sec-Fetch-Site headers so non-browser
  *   clients (curl, dashboards, Enigma2 plugins) remain compatible.
@@ -975,7 +977,7 @@ bool webif_check_csrf_origin(const char *host, const char *origin, const char *f
 		size_t def_port_len;
 
 		if(or_len == 4 && strncasecmp(or_start, "null", 4) == 0)
-			{ return false; }
+			{ return (fs_len == 11 && strncasecmp(fs_start, "same-origin", 11) == 0); }
 
 		if(or_len > 7 && strncasecmp(or_start, "http://", 7) == 0)
 		{
