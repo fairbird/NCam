@@ -20,7 +20,7 @@
 		<class>##CLASS##</class>
 		<betatunnel>##BETATUNNELS##</betatunnel>
 		<suppresscmd08>##SUPPRESSCMD08VALUE##</suppresscmd08>
-		<sleepsend>##SLEEPSEND##</sleepsend>
+		<sleepsend>##SLEEPSENDVALUE##</sleepsend>
 		<numusers>##AC_USERS##</numusers>
 		<penalty>##PENALTYVALUE##</penalty>
 		<cccmaxhops>##CCCMAXHOPS##</cccmaxhops>
