@@ -10778,6 +10778,76 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 	return 0;
 }
 
+#ifdef WITH_SSL
+/* Extract and validate a Host header value (hostname/IPv4/bracketed IPv6 + optional :port). */
+static bool webif_extract_valid_host(const char *req, char *out, size_t out_size)
+{
+	if(!req || !out || out_size < 2) { return false; }
+	const char *line = strstr(req, "\r\n");
+	if(!line) { return false; }
+	line += 2;
+
+	while(*line && !(line[0] == '\r' && line[1] == '\n'))
+	{
+		const char *line_end = strstr(line, "\r\n");
+		if(!line_end) { break; }
+		if((size_t)(line_end - line) >= 5 && strncasecmp(line, "Host:", 5) == 0)
+		{
+			const char *p = line + 5;
+			const char *end = line_end;
+			while(p < end && (*p == ' ' || *p == '\t')) { p++; }
+			while(end > p && (end[-1] == ' ' || end[-1] == '\t')) { end--; }
+			size_t len = (size_t)(end - p);
+			if(len == 0 || len >= out_size) { return false; }
+
+			const char *scan = p;
+			if(*scan == '[')
+			{
+				scan++;
+				const char *v6_start = scan;
+				while(scan < end && *scan != ']')
+				{
+					unsigned char c = (unsigned char)*scan;
+					if(!(isxdigit(c) || c == ':' || c == '.')) { return false; }
+					scan++;
+				}
+				if(scan == v6_start || scan >= end || *scan != ']') { return false; }
+				scan++;
+			}
+			else
+			{
+				const char *host_start = scan;
+				while(scan < end && *scan != ':')
+				{
+					unsigned char c = (unsigned char)*scan;
+					if(!(isalnum(c) || c == '.' || c == '-')) { return false; }
+					scan++;
+				}
+				if(scan == host_start) { return false; }
+			}
+
+			if(scan < end)
+			{
+				if(*scan != ':') { return false; }
+				scan++;
+				if(scan >= end) { return false; }
+				while(scan < end)
+				{
+					if(!isdigit((unsigned char)*scan)) { return false; }
+					scan++;
+				}
+			}
+
+			memcpy(out, p, len);
+			out[len] = '\0';
+			return true;
+		}
+		line = line_end + 2;
+	}
+	return false;
+}
+#endif
+
 static void *serve_process(void *conn)
 {
 	struct s_connection *myconn = (struct s_connection *)conn;
@@ -10818,28 +10888,18 @@ static void *serve_process(void *conn)
 				f = fdopen(s, "r+");
 				if(f != NULL)
 				{
-					char *ptr, *filebuf = NULL, *host = NULL;
+					char *filebuf = NULL;
+					char host[256];
 					int32_t bufsize = readRequest(f, in, &filebuf, 1);
 
-					if(filebuf)
-					{
-						filebuf[bufsize] = '\0';
-						host = strstr(filebuf, "Host: ");
-						if(host)
-						{
-							host += 6;
-							ptr = strchr(host, '\r');
-							if(ptr) { ptr[0] = '\0'; }
-						}
-					}
-					if(host && *host && cs_strlen(host) <= 255 && !strchr(host, '\n'))
+					if(filebuf && bufsize > 0 && webif_extract_valid_host(filebuf, host, sizeof(host)))
 					{
 						char extra[280];
 						snprintf(extra, sizeof(extra), "Location: https://%s", host);
 						send_error(f, 301, "Moved Permanently", extra, "This web server is running in SSL mode.", 1);
 					}
 					else
-						{ send_error(f, 200, "Bad Request", NULL, "This web server is running in SSL mode.", 1); }
+						{ send_error(f, 400, "Bad Request", NULL, "This web server is running in SSL mode.", 1); }
 					fflush(f);
 					NULLFREE(filebuf);
 				}
@@ -10935,15 +10995,22 @@ static void *http_server(void *UNUSED(d))
 #ifdef IPV6SUPPORT
 	if(do_ipv6)
 	{
+		if(IP_ISSET(cfg.http_srvip) && (IN6_IS_ADDR_V4MAPPED(&cfg.http_srvip) || IN6_IS_ADDR_V4COMPAT(&cfg.http_srvip)))
+		{
+			do_ipv6 = false;
+		}
+		else if(!IP_ISSET(cfg.http_srvip) && IP_ISSET(cfg.srvip) && (IN6_IS_ADDR_V4MAPPED(&cfg.srvip) || IN6_IS_ADDR_V4COMPAT(&cfg.srvip)))
+		{
+			do_ipv6 = false;
+		}
+	}
+	if(do_ipv6)
+	{
 		len = sizeof(struct sockaddr_in6);
 		if((sock = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP)) < 0)
 		{
 			cs_log("HTTP Server: ERROR: Creating IPv6 socket failed! (errno=%d %s)", errno, strerror(errno));
 			cs_log("HTTP Server: Falling back to IPv4.");
-			do_ipv6 = false;
-		}
-		else if (IP_ISSET(cfg.http_srvip) && (IN6_IS_ADDR_V4MAPPED(&cfg.http_srvip) || IN6_IS_ADDR_V4COMPAT(&cfg.http_srvip))) // ipv4 set as http_srvip
-		{
 			do_ipv6 = false;
 		}
 		else
@@ -10976,13 +11043,21 @@ static void *http_server(void *UNUSED(d))
 			cs_log("HTTP Server: ERROR: Creating socket failed! (errno=%d %s)", errno, strerror(errno));
 			return NULL;
 		}
-		SIN_GET_FAMILY(sin) = AF_INET;
+		struct sockaddr_in *ia4 = (struct sockaddr_in *)&sin;
+		ia4->sin_family = AF_INET;
+#ifdef IPV6SUPPORT
 		if(IP_ISSET(cfg.http_srvip))
-			{ IP_ASSIGN(SIN_GET_ADDR(sin), cfg.http_srvip); }
+			{ ia4->sin_addr.s_addr = cfg.http_srvip.s6_addr32[3]; }
 		else if(IP_ISSET(cfg.srvip))
-			{ IP_ASSIGN(SIN_GET_ADDR(sin), cfg.srvip); }
+			{ ia4->sin_addr.s_addr = cfg.srvip.s6_addr32[3]; }
+#else
+		if(IP_ISSET(cfg.http_srvip))
+			{ ia4->sin_addr.s_addr = cfg.http_srvip; }
+		else if(IP_ISSET(cfg.srvip))
+			{ ia4->sin_addr.s_addr = cfg.srvip; }
+#endif
 		// The default is INADDR_ANY (0)
-		SIN_GET_PORT(sin) = htons(cfg.http_port);
+		ia4->sin_port = htons(cfg.http_port);
 	}
 
 	if(setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) < 0)
@@ -11004,6 +11079,17 @@ static void *http_server(void *UNUSED(d))
 		return NULL;
 	}
 
+	IN_ADDR_T bound_ip;
+	set_null_ip(&bound_ip);
+#ifdef IPV6SUPPORT
+	if(do_ipv6)
+		{ IP_ASSIGN(bound_ip, ((struct sockaddr_in6 *)&sin)->sin6_addr); }
+	else
+		{ cs_in6addr_ipv4map(&bound_ip, ((struct sockaddr_in *)&sin)->sin_addr.s_addr); }
+#else
+	bound_ip = ((struct sockaddr_in *)&sin)->sin_addr.s_addr;
+#endif
+
 #ifdef WITH_SSL
 	if(pthread_key_create(&getssl, NULL))
 	{
@@ -11019,9 +11105,9 @@ static void *http_server(void *UNUSED(d))
 		else { ssl_active = 1; }
 	}
 	else { ssl_active = 0; }
-	cs_log("HTTP%s Server running. ip=%s port=%d (%s)", ssl_active ? "S" : "", cs_inet_ntoa(SIN_GET_ADDR(sin)), cfg.http_port, ssl_active ? OPENSSL_VERSION_TEXT : "no SSL");
+	cs_log("HTTP%s Server running. ip=%s port=%d (%s)", ssl_active ? "S" : "", cs_inet_ntoa(bound_ip), cfg.http_port, ssl_active ? OPENSSL_VERSION_TEXT : "no SSL");
 #else
-	cs_log("HTTP Server running. ip=%s port=%d", cs_inet_ntoa(SIN_GET_ADDR(sin)), cfg.http_port);
+	cs_log("HTTP Server running. ip=%s port=%d", cs_inet_ntoa(bound_ip), cfg.http_port);
 #endif
 
 	struct SOCKADDR remote;
@@ -11071,10 +11157,7 @@ static void *http_server(void *UNUSED(d))
 			else
 			{
 				struct sockaddr_in *fba = (struct sockaddr_in *)&remote;
-				struct in6_addr taddr;
-				memset(&taddr, 0, sizeof(taddr));
-				taddr.s6_addr32[3] = fba->sin_addr.s_addr;
-				memcpy(&conn->remote, &taddr, sizeof(struct in6_addr));
+				cs_in6addr_ipv4map(&conn->remote, fba->sin_addr.s_addr);
 			}
 #else
 			memcpy(&conn->remote, &remote.sin_addr, sizeof(struct in_addr));

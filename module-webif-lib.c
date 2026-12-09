@@ -421,51 +421,81 @@ int32_t webif_read(char *buf, int32_t num, FILE *f)
 		return read(fileno(f), buf, num);
 }
 
+static void webif_buf_appendf(char **pos, size_t *rem, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+static void webif_buf_appendf(char **pos, size_t *rem, const char *fmt, ...)
+{
+	if(*rem <= 1) { return; }
+	va_list ap;
+	va_start(ap, fmt);
+	int n = vsnprintf(*pos, *rem, fmt, ap);
+	va_end(ap);
+	if(n > 0)
+	{
+		if((size_t)n >= *rem)
+		{
+			*pos += *rem - 1;
+			*rem = 1;
+		}
+		else
+		{
+			*pos += n;
+			*rem -= (size_t)n;
+		}
+	}
+}
+
+
 void send_headers(FILE *f, int32_t status, char *title, char *extra, char *mime, int32_t cache, int64_t length, char *content, int8_t forcePlain)
 {
 	time_t now;
 	char timebuf[32];
-	char buf[sizeof(PROTOCOL) + sizeof(SERVER) + cs_strlen(title) + (extra == NULL ? 0 : cs_strlen(extra) + 2) + (mime == NULL ? 0 : cs_strlen(mime) + 2) + 350];
+	char buf[sizeof(PROTOCOL) + sizeof(SERVER) + cs_strlen(title) + (extra == NULL ? 0 : cs_strlen(extra) + 2) + (mime == NULL ? 0 : cs_strlen(mime) + 2) + 512];
 	char *pos = buf;
+	size_t rem = sizeof(buf);
 	struct tm timeinfo;
 
-	pos += snprintf(pos, sizeof(buf) - (pos - buf), "%s %d %s\r\n", PROTOCOL, status, title);
-	pos += snprintf(pos, sizeof(buf) - (pos - buf), "Server: %s\r\n", SERVER);
+	buf[0] = '\0';
+	webif_buf_appendf(&pos, &rem, "%s %d %s\r\n", PROTOCOL, status, title);
+	webif_buf_appendf(&pos, &rem, "Server: %s\r\n", SERVER);
 
 	now = time(NULL);
 	cs_gmtime_r(&now, &timeinfo);
 	strftime(timebuf, sizeof(timebuf), RFC1123FMT, &timeinfo);
-	pos += snprintf(pos, sizeof(buf) - (pos - buf), "Date: %s\r\n", timebuf);
+	webif_buf_appendf(&pos, &rem, "Date: %s\r\n", timebuf);
+	webif_buf_appendf(&pos, &rem, "X-Content-Type-Options: nosniff\r\n");
+	webif_buf_appendf(&pos, &rem, "X-Frame-Options: SAMEORIGIN\r\n");
+	webif_buf_appendf(&pos, &rem, "Referrer-Policy: no-referrer\r\n");
 
 	if(extra)
-		{ pos += snprintf(pos, sizeof(buf) - (pos - buf), "%s\r\n", extra); }
+		{ webif_buf_appendf(&pos, &rem, "%s\r\n", extra); }
 
 	if(mime)
-		{ pos += snprintf(pos, sizeof(buf) - (pos - buf), "Content-Type: %s\r\n", mime); }
+		{ webif_buf_appendf(&pos, &rem, "Content-Type: %s\r\n", mime); }
 
 	if(status != 304)
 	{
 		if(!cache)
 		{
-			pos += snprintf(pos, sizeof(buf) - (pos - buf), "Cache-Control: no-store, no-cache, must-revalidate\r\n");
-			pos += snprintf(pos, sizeof(buf) - (pos - buf), "Expires: Sat, 10 Jan 2000 05:00:00 GMT\r\n");
+			webif_buf_appendf(&pos, &rem, "Cache-Control: no-store, no-cache, must-revalidate\r\n");
+			webif_buf_appendf(&pos, &rem, "Expires: Sat, 10 Jan 2000 05:00:00 GMT\r\n");
 		}
 		else
 		{
-			pos += snprintf(pos, sizeof(buf) - (pos - buf), "Cache-Control: public, max-age=7200\r\n");
+			webif_buf_appendf(&pos, &rem, "Cache-Control: public, max-age=7200\r\n");
 		}
-		pos += snprintf(pos, sizeof(buf) - (pos - buf), "Content-Length: %" PRId64 "\r\n", length);
-		pos += snprintf(pos, sizeof(buf) - (pos - buf), "Last-Modified: %s\r\n", timebuf);
+		webif_buf_appendf(&pos, &rem, "Content-Length: %" PRId64 "\r\n", length);
+		webif_buf_appendf(&pos, &rem, "Last-Modified: %s\r\n", timebuf);
 		if(content)
 		{
 			uint32_t checksum = (uint32_t)crc32(0L, (uint8_t *)content, (uint32_t)length);
-			pos += snprintf(pos, sizeof(buf) - (pos - buf), "ETag: \"%u\"\r\n", checksum == 0 ? 1 : checksum);
+			webif_buf_appendf(&pos, &rem, "ETag: \"%u\"\r\n", checksum == 0 ? 1 : checksum);
 		}
 	}
 	if(*(int8_t *)pthread_getspecific(getkeepalive))
-		{ pos += snprintf(pos, sizeof(buf) - (pos - buf), "Connection: Keep-Alive\r\n"); }
+		{ webif_buf_appendf(&pos, &rem, "Connection: Keep-Alive\r\n"); }
 	else
-		{ pos += snprintf(pos, sizeof(buf) - (pos - buf), "Connection: close\r\n"); }
+		{ webif_buf_appendf(&pos, &rem, "Connection: close\r\n"); }
+	webif_buf_appendf(&pos, &rem, "\r\n")
 	snprintf(pos, sizeof(buf) - (pos - buf), "\r\n");
 	if(forcePlain == 1) { fwrite(buf, 1, cs_strlen(buf), f); }
 	else { webif_write(buf, f); }
@@ -964,8 +994,8 @@ static bool add_ext(X509 *cert, int nid, char *value)
 static bool create_certificate(const char *path)
 {
 	X509 *pcert = NULL;
-	X509_NAME * subject_name;
-	X509_NAME * issuer_name;
+	X509_NAME *subject_name = NULL;
+	X509_NAME *issuer_name = NULL;
 	EVP_PKEY *pkey = NULL;
 #if OPENSSL_VERSION_NUMBER < 0x10100000L
 	RSA * rsa_key = NULL;
@@ -988,145 +1018,179 @@ static bool create_certificate(const char *path)
 	"ECDSA"
 #endif
 	);
-	if ((pkey = EVP_PKEY_new()))
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+	pkey = EVP_EC_gen(SN_X9_62_prime256v1); //prime256v1
+	if (!pkey)
 	{
-#if OPENSSL_VERSION_NUMBER < 0x10100000L
-		if (!(rsa_key = RSA_generate_key(4096, RSA_F4, NULL, NULL)))
-		{
-			goto err;
-		}
-		if (!EVP_PKEY_assign_RSA(pkey, rsa_key))
-		{
-			goto err;
-		}
-		rsa_key = NULL;
-#elif OPENSSL_VERSION_NUMBER < 0x30000000L
-		if (!(ec_key = EC_KEY_new_by_curve_name(NID_X9_62_prime256v1))) //prime256v1
-		{
-			goto err;
-		}
-		if (!EC_KEY_generate_key(ec_key))
-		{
-			goto err;
-		}
-		if (!EVP_PKEY_assign_EC_KEY(pkey, ec_key))
-		{
-			goto err;
-		}
-		ec_key = NULL;
-#else
-		pkey = EVP_EC_gen(SN_X9_62_prime256v1); //prime256v1
-#endif
-		if ((pcert = X509_new()))
-		{
-			X509_set_pubkey(pcert, pkey);
-			// serialNumber
-			if (!X509_set_version(pcert, 2L))
-			{
-				goto err;
-			}
-
-			// serialNumber
-			if ((serial_number = BN_new()))
-			{
-#if OPENSSL_VERSION_NUMBER < 0x10100000L
-				if (!BN_pseudo_rand(serial_number, 64, 0, 0))
-				{
-					goto err;
-				}
-#else
-				if (!BN_rand(serial_number, 64, 0, 0))
-				{
-					goto err;
-				}
-#endif
-				asn1_serial_number = X509_get_serialNumber(pcert);
-				if (!asn1_serial_number)
-				{
-					goto err;
-				}
-				if (!BN_to_ASN1_INTEGER(serial_number, asn1_serial_number))
-				{
-					goto err;
-				}
-
-				// subject + issuer
-				if ((subject_name = X509_NAME_new()) && (issuer_name = X509_NAME_new()))
-				{
-					if (!X509_NAME_add_entry_by_NID(subject_name, NID_commonName, MBSTRING_UTF8, (unsigned char *) cn, cn_len, -1, 0))
-					{
-						goto err;
-					}
-					if (!X509_set_subject_name(pcert, subject_name))
-					{
-						goto err;
-					}
-
-					if (!X509_NAME_add_entry_by_NID(issuer_name, NID_commonName, MBSTRING_UTF8, (unsigned char *) cn, cn_len, -1, 0))
-					{
-						goto err;
-					}
-					if (!X509_set_issuer_name(pcert, issuer_name))
-					{
-						goto err;
-					}
-
-					// expiration
-					X509_gmtime_adj(X509_getm_notBefore(pcert), 0);
-					X509_gmtime_adj(X509_getm_notAfter(pcert), CERT_EXPIRY_TIME);
-
-					// X.509 V3 extensions
-					add_ext(pcert, NID_basic_constraints, "CA:FALSE" );
-					add_ext(pcert, NID_key_usage, "nonRepudiation, digitalSignature, keyEncipherment" );
-					add_ext(pcert, NID_ext_key_usage, "clientAuth, serverAuth" );
-					snprintf(san, sizeof(san), "DNS:%s, DNS:%s.local, IP:127.0.0.1, IP:::1", cn, cn);
-					add_ext(pcert, NID_subject_alt_name, san);
-
-					// sign certificate with private key
-					X509_sign(pcert, pkey, EVP_sha256());
-
-					// write private key and certificate to file
-					FILE * pemfile;
-					if ((pemfile = fopen(path, "w")))
-					{
-						PEM_write_PrivateKey(pemfile, pkey, NULL, NULL, 0, NULL, NULL);
-						PEM_write_X509(pemfile, pcert);
-						fclose(pemfile);
-						ret = true;
-					}
-					else
-					{
-						cs_log("can't write to file %s", path);
-						goto err;
-					}
-				}
-				else
-				{
-					cs_log("Error: X509_NAME_new() failed");
-				}
-			}
-			else
-			{
-				cs_log("Error: BN_new() failed");
-			}
-		}
-		else
-		{
-			cs_log("Error: X509_new() failed");
-		}
+		cs_log("Error: EVP_EC_gen() failed");
+		goto err;
 	}
-	else
+#else
+	if (!(pkey = EVP_PKEY_new()))
 	{
 		cs_log("Error: EVP_PKEY_new() failed");
+		goto err;
+	}
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
+	if (!(rsa_key = RSA_generate_key(4096, RSA_F4, NULL, NULL)))
+	{
+		goto err;
+	}
+	if (!EVP_PKEY_assign_RSA(pkey, rsa_key))
+	{
+		goto err;
+	}
+	rsa_key = NULL;
+#else
+	if (!(ec_key = EC_KEY_new_by_curve_name(NID_X9_62_prime256v1))) //prime256v1
+	{
+		goto err;
+	}
+	if (!EC_KEY_generate_key(ec_key))
+	{
+		goto err;
+	}
+	if (!EVP_PKEY_assign_EC_KEY(pkey, ec_key))
+	{
+		goto err;
+	}
+	ec_key = NULL;
+#endif
+#endif
+	if (!(pcert = X509_new()))
+	{
+		cs_log("Error: X509_new() failed");
+		goto err;
+	}
+	if (!X509_set_pubkey(pcert, pkey))
+	{
+		goto err;
+	}
+	// version
+	if (!X509_set_version(pcert, 2L))
+	{
+		goto err;
+	}
+
+	// serialNumber
+	if (!(serial_number = BN_new()))
+	{
+		cs_log("Error: BN_new() failed");
+		goto err;
+	}
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
+	if (!BN_pseudo_rand(serial_number, 64, 0, 0))
+	{
+		goto err;
+	}
+#else
+	if (!BN_rand(serial_number, 64, 0, 0))
+	{
+		goto err;
+	}
+#endif
+	asn1_serial_number = X509_get_serialNumber(pcert);
+	if (!asn1_serial_number)
+	{
+		goto err;
+	}
+	if (!BN_to_ASN1_INTEGER(serial_number, asn1_serial_number))
+	{
+		goto err;
+	}
+
+	// subject + issuer
+	subject_name = X509_NAME_new();
+	issuer_name = X509_NAME_new();
+	if (!subject_name || !issuer_name)
+	{
+		cs_log("Error: X509_NAME_new() failed");
+		goto err;
+	}
+	if (!X509_NAME_add_entry_by_NID(subject_name, NID_commonName, MBSTRING_UTF8, (unsigned char *) cn, cn_len, -1, 0))
+	{
+		goto err;
+	}
+	if (!X509_set_subject_name(pcert, subject_name))
+	{
+		goto err;
+	}
+
+	if (!X509_NAME_add_entry_by_NID(issuer_name, NID_commonName, MBSTRING_UTF8, (unsigned char *) cn, cn_len, -1, 0))
+	{
+		goto err;
+	}
+	if (!X509_set_issuer_name(pcert, issuer_name))
+	{
+	goto err;
+	}
+
+	// expiration
+	X509_gmtime_adj(X509_getm_notBefore(pcert), 0);
+	X509_gmtime_adj(X509_getm_notAfter(pcert), CERT_EXPIRY_TIME);
+
+	// X.509 V3 extensions
+	add_ext(pcert, NID_basic_constraints, "CA:FALSE" );
+	add_ext(pcert, NID_key_usage, "nonRepudiation, digitalSignature, keyEncipherment" );
+	add_ext(pcert, NID_ext_key_usage, "clientAuth, serverAuth" );
+	snprintf(san, sizeof(san), "DNS:%s, DNS:%s.local, IP:127.0.0.1, IP:::1", cn, cn);
+	add_ext(pcert, NID_subject_alt_name, san);
+
+	// sign certificate with private key
+	if (!X509_sign(pcert, pkey, EVP_sha256()))
+	{
+		goto err;
+	}
+	// write private key and certificate to file with owner-only permissions
+	{
+		int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+		if (fd < 0)
+		{
+			cs_log("can't write to file %s", path);
+			goto err;
+		}
+		FILE *pemfile = fdopen(fd, "w");
+		if (!pemfile)
+		{
+
+			close(fd);
+			cs_log("can't write to file %s", path);
+			goto err;
+		}
+		bool write_ok = (PEM_write_PrivateKey(pemfile, pkey, NULL, NULL, 0, NULL, NULL) == 1)
+			&& (PEM_write_X509(pemfile, pcert) == 1);
+		if (fclose(pemfile) != 0 || !write_ok)
+		{
+			cs_log("can't write to file %s", path);
+			goto err;
+		}
+		ret = true;
 	}
 
 err:
-	ERR_print_errors_fp(stderr);
+	if (!ret)
+	{
+		ERR_print_errors_fp(stderr);
+	}
+	if (subject_name)
+	{
+		X509_NAME_free(subject_name);
+	}
+	if (issuer_name)
+	{
+		X509_NAME_free(issuer_name);
+	}
+
 	if (pkey)
 	{
 		EVP_PKEY_free(pkey);
 	}
-#if OPENSSL_VERSION_NUMBER >= 0x10100000L && OPENSSL_VERSION_NUMBER < 0x30000000L
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
+	if (rsa_key)
+	{
+		RSA_free(rsa_key);
+	}
+#elif OPENSSL_VERSION_NUMBER < 0x30000000L
 	if (ec_key)
 	{
 		EC_KEY_free(ec_key);
@@ -1155,6 +1219,11 @@ SSL_CTX *SSL_Webif_Init(void)
 	// set locking callbacks for SSL
 	int32_t i, num = CRYPTO_num_locks();
 	lock_cs = (CS_MUTEX_LOCK *) OPENSSL_malloc(num * sizeof(CS_MUTEX_LOCK));
+	if(!lock_cs)
+	{
+		cs_log("SSL: Out of memory allocating lock_cs");
+		return NULL;
+	}
 
 	for(i = 0; i < num; ++i)
 	{
@@ -1167,8 +1236,10 @@ SSL_CTX *SSL_Webif_Init(void)
 	CRYPTO_set_dynlock_create_callback(SSL_dyn_create_function);
 	CRYPTO_set_dynlock_lock_callback(SSL_dyn_lock_function);
 	CRYPTO_set_dynlock_destroy_callback(SSL_dyn_destroy_function);
-
+#endif
 	ctx = SSL_CTX_new(SSLv23_server_method());
+	if(!ctx)
+		{ goto out_err; }
 
 #if defined(SSL_CTX_set_ecdh_auto)
 		(void) SSL_CTX_set_ecdh_auto(ctx, 1);
@@ -1191,7 +1262,7 @@ SSL_CTX *SSL_Webif_Init(void)
 	}
 
 #if OPENSSL_VERSION_NUMBER >= 0x10100000L
-	SSL_CTX_set_min_proto_version(ctx, SSL3_VERSION);
+	SSL_CTX_set_min_proto_version(ctx, cfg.https_force_secure_mode ? TLS1_2_VERSION : TLS1_VERSION);
 #elif defined SSL_OP_NO_TLSv1_1
 	SSL_CTX_set_options(ctx, SSL_OP_NO_SSLv2 | SSL_OP_NO_SSLv3 | SSL_OP_NO_TLSv1);
 #else
@@ -1212,9 +1283,6 @@ SSL_CTX *SSL_Webif_Init(void)
 			goto out_err;
 		}
 	}
-
-	if(!ctx)
-		goto out_err;
 
 	if(SSL_CTX_use_certificate_chain_file(ctx, path) <=0)
 		goto out_err;
@@ -1237,7 +1305,7 @@ out_err:
     // fix build "OpenSSL 1.1.0e  16 Feb 2017"
 	ERR_remove_state(0);
 #endif
-	SSL_CTX_free(ctx);
+	if(ctx) { SSL_CTX_free(ctx); }
 	return NULL;
 }
 #endif
