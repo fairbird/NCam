@@ -32,10 +32,10 @@
 /* **************** 1. RESET  */
 * {margin:0;padding:0}
 /* **************** 2. BASIC DIVISION PAGES */
-html,body,* html #wrapper {width:auto;height:100%}
-#wrapper {width:auto;position:relative;min-height:100%}
-#content {width:auto;margin-bottom:0;padding:0 8px 20px}
-#footer {position:absolute;bottom:0;width:100%}
+html,body {height:100%}
+#wrapper {display:flex;flex-direction:column;position:relative;min-height:100vh}
+#content {flex:1 0 auto;margin-bottom:0;padding:0 8px 16px}
+#footer {position:static;flex-shrink:0;width:100%;margin-top:16px}
 
 /* **************** 3. BASIC SETTINGS - BODY,P,H4,LI,B */
 body {
@@ -50,7 +50,7 @@ body {
 /* pre_shutdown.html */
 h4 {
 	font-size:18px;
-	line-height:9px;
+	line-height:1.3;
 	margin:20px 0;
 	color:#F00
 }
@@ -93,13 +93,17 @@ a:link, a:visited, a:active {
 	color:#000
 }
 a:hover {
-	color:#FF9E5F
+	color:#B54A00
+}
+a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+	outline:2px solid #B54A00;
+	outline-offset:1px
 }
 /* logpage_debugmenu.html */
 a.debugl:link, a.sizeml:link {
 	margin:0 1px
 }
-a.debugl:hover, a.debugs:hover, a.sizeml:hover, a.sizems:hover {
+a.debugl:hover, a.debugls:hover, a.sizeml:hover, a.sizemls:hover {
 	background-color:#A00;
 	color:#FFF
 }
@@ -126,7 +130,8 @@ a.tooltip1 span {
 a.tooltip1 {
 	color:#F00
 }
-a:hover span {
+a.tooltip:hover span,
+a.tooltip1:hover span {
 	display:block;
 	position:absolute;
 	top:1em;
@@ -167,17 +172,17 @@ form table a {
 /* **************** 5. MAIN MENU */
 #main {}
 #mainmenu {
-	height:27px;
+	min-height:27px;
 	width:auto;
 	padding-top:6px;
-	white-space:nowrap;
+	white-space:normal;
 	display:inline-block;
 	position:relative;
 	background-color:#FFF
 }
 #mainmenu li {
-	display:inline;
-	margin:2px auto 0;
+	display:inline-block;
+	margin:2px;
 	padding:4px 3px 3px;
 	font-size:18px;
 	font-weight:700
@@ -195,8 +200,8 @@ TD.menu_selected {color:black; background-color:#E6FEBF; font-family: Arial; fon
 /* **************** 6. SUBNAV */
 #subnav {}
 #nav {
-	height:22px;
-	white-space:nowrap
+	min-height:22px;
+	white-space:normal
 }
 #nav li {
 	display:inline-block;
