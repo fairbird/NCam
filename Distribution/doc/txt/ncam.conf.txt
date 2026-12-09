@@ -160,8 +160,9 @@ DESCRIPTIONS
 
        netprio = 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20
 	  value for network priority:
-	  IPP value will be applied to SO_PRIORITY (system internal prioritization)
-	  DSCP value will be applied to IP_TOS/IPV6_TCLASS (the TOS field in the IP packet header)
+	  IPP value will be applied to SO_PRIORITY (system internal prioritization; Linux only, IPP=7 requires CAP_NET_ADMIN)
+	  DSCP value will be applied to IP_TOS/IPV6_TCLASS (the TOS/Traffic Class field in the IP packet header)
+	  Applies to newly created sockets (restart or reconnect required for existing connections)
 
 	    0 = IPP=0; DSCP=CS0 (default)
 	    1 = IPP=1; DSCP=CS1

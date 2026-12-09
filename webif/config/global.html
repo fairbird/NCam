@@ -27,8 +27,8 @@
 						<option value="17" ##NETPRIO17##>17 - IPP=5; DSCP=CS5</option>
 						<option value="18" ##NETPRIO18##>18 - IPP=5; DSCP=EF</option>
 						<option value="19" ##NETPRIO19##>19 - IPP=6; DSCP=CS6</option>
-						<option value="20" ##NETPRIO20##>20 - IPP=7; DSCP=CS7</option>
-					</select>
+						<option value="20" ##NETPRIO20##>20 - IPP=7; DSCP=CS7 (SO_PRIORITY needs CAP_NET_ADMIN)</option>
+					</select> (applies to new sockets / restart required)
 				</TD>
 			</TR>
 			<TR><TD><A>Bind wait:</A></TD><TD><input name="bindwait" class="withunit short" type="text" maxlength="5" value="##BINDWAIT##"> s</TD></TR>

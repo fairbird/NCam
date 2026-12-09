@@ -337,144 +337,110 @@ void cs_getIPv6fromHost(const char *hostname, struct in6_addr *addr, struct sock
 }
 #endif
 
+#if defined(IPV6SUPPORT) && defined(__linux__) && !defined(IPV6_V6ONLY)
+// azbox toolchain do not have this define
+#define IPV6_V6ONLY 26
+#endif
+
+#if defined(IP_TOS) || (defined(IPV6SUPPORT) && defined(IPV6_TCLASS))
+static int get_socket_family(int fd)
+{
+#ifdef SO_DOMAIN
+	int family = AF_UNSPEC;
+	socklen_t length = sizeof(family);
+	if(getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &family, &length) == 0)
+		{ return family; }
+#endif
+	struct sockaddr_storage ss;
+	socklen_t ss_len = sizeof(ss);
+	memset(&ss, 0, sizeof(ss));
+	if(getsockname(fd, (struct sockaddr *)&ss, &ss_len) == 0)
+		{ return ss.ss_family; }
+	return AF_UNSPEC;
+}
+#endif
 int set_socket_priority(int fd, int priority)
 {
-#if defined(IP_TOS) || defined(SO_PRIORITY)
-	if (priority == 0) { return -1; } // default value, therefore leave it untouched (IPP=0; DSCP=CS0)
+#if defined(IP_TOS) || (defined(IPV6SUPPORT) && defined(IPV6_TCLASS)) || defined(SO_PRIORITY)
+	static const struct
+	{
+		int cos;
+		int tos;
+	} netprio_map[] =
+	{
+		{ 1, 0x20 }, //  1: IPP=1; DSCP=CS1
+		{ 1, 0x28 }, //  2: IPP=1; DSCP=AF11
+		{ 1, 0x30 }, //  3: IPP=1; DSCP=AF12
+		{ 1, 0x38 }, //  4: IPP=1; DSCP=AF13
+		{ 2, 0x40 }, //  5: IPP=2; DSCP=CS2
+		{ 2, 0x48 }, //  6: IPP=2; DSCP=AF21
+		{ 2, 0x50 }, //  7: IPP=2; DSCP=AF22
+		{ 2, 0x58 }, //  8: IPP=2; DSCP=AF23
+		{ 3, 0x60 }, //  9: IPP=3; DSCP=CS3
+		{ 3, 0x68 }, // 10: IPP=3; DSCP=AF31
+		{ 3, 0x70 }, // 11: IPP=3; DSCP=AF32
+		{ 3, 0x78 }, // 12: IPP=3; DSCP=AF33
+		{ 4, 0x80 }, // 13: IPP=4; DSCP=CS4
+		{ 4, 0x88 }, // 14: IPP=4; DSCP=AF41
+		{ 4, 0x90 }, // 15: IPP=4; DSCP=AF42
+		{ 4, 0x98 }, // 16: IPP=4; DSCP=AF43
+		{ 5, 0xa0 }, // 17: IPP=5; DSCP=CS5
+		{ 5, 0xb8 }, // 18: IPP=5; DSCP=EF
+		{ 6, 0xc0 }, // 19: IPP=6; DSCP=CS6
+		{ 7, 0xe0 }, // 20: IPP=7; DSCP=CS7
+	};
+
+	if(priority < 1 || priority > (int)ARRAY_SIZE(netprio_map))
+		{ return -1; } // 0 (default) or out-of-range: leave untouched (IPP=0; DSCP=CS0)
 
 	int ret = 0;
-	int cos __attribute__ ((unused)) = 0;
-	int tos __attribute__ ((unused)) = 0x00;
+	int cos __attribute__ ((unused)) = netprio_map[priority - 1].cos;
+	int tos __attribute__ ((unused)) = netprio_map[priority - 1].tos;
 
-	switch(priority)
-	{
-		case 1: // IPP=1; DSCP=CS1
-			cos = 1;
-			tos = 0x20;
-			break;
-
-		case 2: // IPP=1; DSCP=AF11
-			cos = 1;
-			tos = 0x28;
-			break;
-
-		case 3: // IPP=1; DSCP=AF12
-			cos = 1;
-			tos = 0x30;
-			break;
-
-		case 4: // IPP=1; DSCP=AF13
-			cos = 1;
-			tos = 0x38;
-			break;
-
-		case 5: // IPP=2; DSCP=CS2
-			cos = 2;
-			tos = 0x40;
-			break;
-
-		case 6: // IPP=2; DSCP=AF21
-			cos = 2;
-			tos = 0x48;
-			break;
-
-		case 7: // IPP=2; DSCP=AF22
-			cos = 2;
-			tos = 0x50;
-			break;
-
-		case 8: // IPP=2; DSCP=AF23
-			cos = 2;
-			tos = 0x58;
-			break;
-
-		case 9: // IPP=3; DSCP=CS3
-			cos = 3;
-			tos = 0x60;
-			break;
-
-		case 10: // IPP=3; DSCP=AF31
-			cos = 3;
-			tos = 0x68;
-			break;
-
-		case 11: // IPP=3; DSCP=AF32
-			cos = 3;
-			tos = 0x70;
-			break;
-
-		case 12: // IPP=3; DSCP=AF33
-			cos = 3;
-			tos = 0x78;
-			break;
-
-		case 13: // IPP=4; DSCP=CS4
-			cos = 4;
-			tos = 0x80;
-			break;
-
-		case 14: // IPP=4; DSCP=AF41
-			cos = 4;
-			tos = 0x88;
-			break;
-
-		case 15: // IPP=4; DSCP=AF42
-			cos = 4;
-			tos = 0x90;
-			break;
-
-		case 16: // IPP=4; DSCP=AF43
-			cos = 4;
-			tos = 0x98;
-			break;
-
-		case 17: // IPP=5; DSCP=CS5
-			cos = 5;
-			tos = 0xa0;
-			break;
-
-		case 18: // IPP=5; DSCP=EF
-			cos = 5;
-			tos = 0xb8;
-			break;
-
-		case 19: // IPP=6; DSCP=CS6
-			cos = 6;
-			tos = 0xc0;
-			break;
-
-		case 20: // IPP=7; DSCP=CS7
-			cos = 7;
-			tos = 0xe0;
-			break;
-	}
-
-# ifdef IP_TOS
-	if (setsockopt(fd, IPPROTO_IP, IP_TOS, (void *)&tos, sizeof(tos)) < 0) {
-		cs_log("Setting IP_TOS failed, errno=%d, %s", errno, strerror(errno));
-	} else {
-		ret = ret ^ 0x01;
-	}
-#  if  defined(IPV6SUPPORT) && defined(IPV6_TCLASS)
-	int32_t family = 0;
-	socklen_t length = sizeof(int);
-#ifndef SO_DOMAIN
-#define SO_DOMAIN 39
+#if defined(IP_TOS) || (defined(IPV6SUPPORT) && defined(IPV6_TCLASS))
+	int family = get_socket_family(fd);
 #endif
-	if (getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &family, &length) <0)
+
+#if defined(IPV6SUPPORT) && defined(IPV6_TCLASS)
+	if(family == AF_INET6)
 	{
-		cs_log("getsockopt err - set_socket_priority()");
-	} else {
-		if (family == AF_INET6)
+		if(setsockopt(fd, IPPROTO_IPV6, IPV6_TCLASS, (void *)&tos, sizeof(tos)) < 0)
 		{
-			if (setsockopt(fd, IPPROTO_IPV6, IPV6_TCLASS, (void *)&tos, sizeof(tos)) < 0)
-			{
-				cs_log("Setting IPV6_TCLASS failed, errno=%d, %s", errno, strerror(errno));
-			}
-			else
-			{
-				ret = ret ^ 0x02;
-			}
+			cs_log("Setting IPV6_TCLASS failed, errno=%d, %s", errno, strerror(errno));
+		}
+		else
+		{
+			ret = ret ^ 0x01;
+		}
+	} 
+#endif
+
+#ifdef IP_TOS
+	if(family == AF_INET || family == AF_UNSPEC)
+	{
+		if(setsockopt(fd, IPPROTO_IP, IP_TOS, (void *)&tos, sizeof(tos)) < 0)
+		{
+			cs_log("Setting IP_TOS failed, errno=%d, %s", errno, strerror(errno));
+		}
+		else
+		{
+			ret |= 0x01;
+		}
+	}
+#ifdef IPV6SUPPORT
+	else if(family == AF_INET6)
+	{
+		// On Linux dual-stack sockets (IPV6_V6ONLY=0), IP_TOS applies to IPv4-mapped traffic;
+		// on BSD/macOS/Windows, IP_TOS on AF_INET6 is unsupported and returns an error.
+		int v6only = 1;
+#ifdef IPV6_V6ONLY
+		socklen_t v6only_len = sizeof(v6only);
+		if(getsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, &v6only_len) != 0)
+			{ v6only = 1; }
+#endif
+		if(!v6only && setsockopt(fd, IPPROTO_IP, IP_TOS, (void *)&tos, sizeof(tos)) == 0)
+		{
+			ret |= 0x01;
 		}
 	}
 #endif
@@ -483,11 +449,11 @@ int set_socket_priority(int fd, int priority)
 #ifdef SO_PRIORITY
 	if (setsockopt(fd, SOL_SOCKET, SO_PRIORITY, (void *)&cos, sizeof(cos)) < 0)
 	{
-		cs_log("Setting SO_PRIORITY failed, errno=%d, %s", errno, strerror(errno));
+		cs_log("Setting SO_PRIORITY=%d failed, errno=%d, %s", cos, errno, strerror(errno));
 	}
 	else
 	{
-		ret = ret ^ 0x04;
+		ret |= 0x04;
 	}
 #endif
 
@@ -781,7 +747,7 @@ void set_so_reuseport(int fd) {
 int32_t start_listener(struct s_module *module, struct s_port *port)
 {
 	int32_t ov = 1, timeout, is_udp, i;
-	char ptxt[2][45];
+	har ptxt[2][64];
 	struct SOCKADDR sad; // structure to hold server's address
 	socklen_t sad_len;
 
@@ -848,11 +814,7 @@ int32_t start_listener(struct s_module *module, struct s_port *port)
 		return 0;
 #endif
 	}
-#ifdef IPV6SUPPORT
-	// azbox toolchain do not have this define
-#ifndef IPV6_V6ONLY
-#define IPV6_V6ONLY 26
-#endif
+#if defined(IPV6SUPPORT) && defined(IPV6_V6ONLY)
 	else
 	{
 		// set the server socket option to listen on IPv4 and IPv6 simultaneously
@@ -876,8 +838,16 @@ int32_t start_listener(struct s_module *module, struct s_port *port)
 	set_so_reuseport(port->fd);
 
 	int prio_ret = set_socket_priority(port->fd, cfg.netprio);
-	if (prio_ret > -1) {
-		snprintf(ptxt[1], sizeof(ptxt[1]), ", prio=%d [%s%s%s ]", cfg.netprio, prio_ret&0x04 ? " SO_PRIORITY" : "", prio_ret&0x01 ? " IP_TOS" : "", prio_ret&0x02 ? " IPV6_TCLASS" : "");
+	if(prio_ret > 0)
+	{
+		snprintf(ptxt[1], sizeof(ptxt[1]), ", prio=%u [%s%s%s ]", cfg.netprio,
+				(prio_ret & 0x04) ? " SO_PRIORITY" : "",
+				(prio_ret & 0x01) ? " IP_TOS" : "",
+				(prio_ret & 0x02) ? " IPV6_TCLASS" : "");
+	}
+	else if(prio_ret == 0)
+	{
+		snprintf(ptxt[1], sizeof(ptxt[1]), ", prio=%u [ failed ]", cfg.netprio);
 	}
 
 	if(!is_udp)
