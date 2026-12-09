@@ -31,9 +31,21 @@
 #define R24     (2 * r + 4)
 #define lgw     5                               /* log2(w) -- wussed out */
 
-/* Rotations */
-#define ROTL(x,y) (((x)<<((y)&(w-1))) | ((x)>>(w-((y)&(w-1)))))
-#define ROTR(x,y) (((x)>>((y)&(w-1))) | ((x)<<(w-((y)&(w-1)))))
+/* Rotations (avoid UB from shifting by w when rotation count mod w is 0) */
+static inline unsigned int rotl32(unsigned int x, unsigned int y)
+{
+	unsigned int s = y & (w - 1);
+	return s ? ((x << s) | (x >> (w - s))) : x;
+}
+
+static inline unsigned int rotr32(unsigned int x, unsigned int y)
+{
+	unsigned int s = y & (w - 1);
+	return s ? ((x >> s) | (x << (w - s))) : x;
+}
+
+#define ROTL(x, y) rotl32((x), (y))
+#define ROTR(x, y) rotr32((x), (y))
 
 void rc6_key_setup(unsigned char *K, int b, RC6KEY S)
 {
