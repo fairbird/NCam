@@ -769,17 +769,16 @@ static char *send_ncam_config_global(struct templatevars *vars, struct uriparams
 	tpl_printf(vars, TPLADD, "TMP", "NETPRIO%d", cfg.netprio);
 	tpl_addVar(vars, TPLADD, tpl_getVar(vars, "TMP"), "selected");
 
-	tpl_printf(vars, TPLADD, "PIDFILE", "%s", ESTR(cfg.pidfile));
+	tpl_printf(vars, TPLADD, "PIDFILE", "%s", xml_encode(vars, ESTR(cfg.pidfile)));
 
-
-	if(cfg.usrfile != NULL) { tpl_addVar(vars, TPLADD, "USERFILE", cfg.usrfile); }
+	if(cfg.usrfile != NULL) { tpl_addVar(vars, TPLADD, "USERFILE", xml_encode(vars, cfg.usrfile)); }
 	if(cfg.disableuserfile == 0) { tpl_addVar(vars, TPLADD, "DISABLEUSERFILECHECKED", "checked"); }
 	if(cfg.usrfileflag == 1) { tpl_addVar(vars, TPLADD, "USERFILEFLAGCHECKED", "selected"); }
-	if(cfg.mailfile != NULL) { tpl_addVar(vars, TPLADD, "MAILFILE", cfg.mailfile); }
+	if(cfg.mailfile != NULL) { tpl_addVar(vars, TPLADD, "MAILFILE", xml_encode(vars, cfg.mailfile)); }
 	if(cfg.disablemail == 0) { tpl_addVar(vars, TPLADD, "DISABLEMAILCHECKED", "checked"); }
 
 	char *value = mk_t_logfile();
-	tpl_addVar(vars, TPLADD, "LOGFILE", value);
+	tpl_addVar(vars, TPLADD, "LOGFILE", xml_encode(vars, value));
 	free_mk_t(value);
 	if(cfg.disablelog == 0) { tpl_addVar(vars, TPLADD, "DISABLELOGCHECKED", "checked"); }
 	tpl_printf(vars, TPLADD, "MAXLOGSIZE", "%d", cfg.max_log_size);
@@ -787,11 +786,11 @@ static char *send_ncam_config_global(struct templatevars *vars, struct uriparams
 	tpl_addVar(vars, TPLADD, "LOGDUPSCHECKED", (cfg.logduplicatelines == 1) ? "checked" : "");
 	tpl_printf(vars, TPLADD, "INITIALDEBUGLEVEL", "%u", cfg.initial_debuglevel);
 
-	if(cfg.cwlogdir != NULL) { tpl_addVar(vars, TPLADD, "CWLOGDIR", cfg.cwlogdir); }	
-	if(cfg.emmlogdir != NULL) { tpl_addVar(vars, TPLADD, "EMMLOGDIR", cfg.emmlogdir); }
-	tpl_addVar(vars, TPLADD, "ECMFMT", cfg.ecmfmt);
+	if(cfg.cwlogdir != NULL) { tpl_addVar(vars, TPLADD, "CWLOGDIR", xml_encode(vars, cfg.cwlogdir)); }
+	if(cfg.emmlogdir != NULL) { tpl_addVar(vars, TPLADD, "EMMLOGDIR", xml_encode(vars, cfg.emmlogdir)); }
+	tpl_addVar(vars, TPLADD, "ECMFMT", xml_encode(vars, cfg.ecmfmt));
 	tpl_printf(vars, TPLADD, "LOGHISTORYLINES", "%u", cfg.loghistorylines);
-	if(cfg.sysloghost != NULL) { tpl_addVar(vars, TPLADD, "SYSLOGHOST", cfg.sysloghost); }
+	if(cfg.sysloghost != NULL) { tpl_addVar(vars, TPLADD, "SYSLOGHOST", xml_encode(vars, cfg.sysloghost)); }
 	tpl_printf(vars, TPLADD, "SYSLOGPORT", "%u", cfg.syslogport);
 
 
@@ -944,7 +943,7 @@ static char *send_ncam_config_loadbalancer(struct templatevars *vars, struct uri
 	tpl_addVar(vars, TPLADD, tpl_getVar(vars, "TMP"), "selected");
 
 	tpl_printf(vars, TPLADD, "LBSAVE", "%d", cfg.lb_save);
-	if(cfg.lb_savepath) { tpl_addVar(vars, TPLADD, "LBSAVEPATH", cfg.lb_savepath); }
+	if(cfg.lb_savepath) { tpl_addVar(vars, TPLADD, "LBSAVEPATH", xml_encode(vars, cfg.lb_savepath)); }
 
 	tpl_printf(vars, TPLADD, "LBNBESTREADERS", "%d", cfg.lb_nbest_readers);
 	char *value = mk_t_caidvaluetab(&cfg.lb_nbest_readers_tab);
@@ -1365,7 +1364,7 @@ static char *send_ncam_config_gbox(struct templatevars *vars, struct uriparams *
 	if(cfg.log_hello == 1)  { tpl_addVar(vars, TPLADD, "GBOXLOGHELLO", "checked"); }
 	if(cfg.gsms_dis == 1)  { tpl_addVar(vars, TPLADD, "GBOXGSMSDISABLE", "checked"); }
 	if(cfg.dis_attack_txt == 1)  { tpl_addVar(vars, TPLADD, "GBOXDISATTACKTXT", "checked"); }
-	if(cfg.gbox_tmp_dir != NULL) { tpl_addVar(vars, TPLADD, "GBOXTMPDIR", cfg.gbox_tmp_dir); }
+	if(cfg.gbox_tmp_dir != NULL) { tpl_addVar(vars, TPLADD, "GBOXTMPDIR", xml_encode(vars, cfg.gbox_tmp_dir)); }
 	char *value1 = mk_t_gbox_proxy_card();
 	tpl_addVar(vars, TPLAPPEND, "GBOXPROXYCARD", value1);
 	free_mk_t(value1);
@@ -1393,7 +1392,7 @@ static char *send_ncam_config_gbox(struct templatevars *vars, struct uriparams *
 	char *gmsg_dest_peers = mk_t_gbox_dest_peers();
 	tpl_addVar(vars, TPLADD, "GBOXMSGDESTPEERS", gmsg_dest_peers);
 	free_mk_t(gmsg_dest_peers);
-	tpl_addVar(vars, TPLADD, "GBOXMSGTXT", cfg.gbox_msg_txt);
+	tpl_addVar(vars, TPLADD, "GBOXMSGTXT", xml_encode(vars, cfg.gbox_msg_txt));
 
 	return tpl_getTpl(vars, "CONFIGGBOX");
 }
@@ -1451,18 +1450,18 @@ static char *send_ncam_config_streamrelay(struct templatevars *vars, struct urip
 	tpl_addVar(vars, TPLADD, tpl_getVar(vars, "TMP"), "selected");
 	tpl_printf(vars, TPLADD, "STREAM_RELAY_PORT", "%d", cfg.stream_relay_port);
 	if(cfg.stream_relay_user)
-		{ tpl_printf(vars, TPLADD, "STREAM_RELAY_USER", "%s", cfg.stream_relay_user); }
+		{ tpl_printf(vars, TPLADD, "STREAM_RELAY_USER", "%s", xml_encode(vars, cfg.stream_relay_user)); }
 	value = mk_t_caidtab(&cfg.stream_relay_ctab);
 	tpl_addVar(vars, TPLADD, "STREAM_RELAY_CTAB", value);
 	free_mk_t(value);
 
-	tpl_printf(vars, TPLADD, "STREAM_SOURCE_HOST", "%s", cfg.stream_source_host);
+	tpl_printf(vars, TPLADD, "STREAM_SOURCE_HOST", "%s", xml_encode(vars, cfg.stream_source_host));
 	tpl_addVar(vars, TPLADD, "STREAM_CLIENT_SOURCE_HOST", (cfg.stream_client_source_host == 1) ? "checked" : "");
 	tpl_printf(vars, TPLADD, "STREAM_SOURCE_PORT", "%d", cfg.stream_source_port);
 	if(cfg.stream_source_auth_user)
-		{ tpl_printf(vars, TPLADD, "STREAM_SOURCE_AUTH_USER", "%s", cfg.stream_source_auth_user); }
+		{ tpl_printf(vars, TPLADD, "STREAM_SOURCE_AUTH_USER", "%s", xml_encode(vars, cfg.stream_source_auth_user)); }
 	if(cfg.stream_source_auth_password)
-		{ tpl_printf(vars, TPLADD, "STREAM_SOURCE_AUTH_PASSWORD", "%s", cfg.stream_source_auth_password); }
+		{ tpl_printf(vars, TPLADD, "STREAM_SOURCE_AUTH_PASSWORD", "%s", xml_encode(vars, cfg.stream_source_auth_password)); }
 
 #ifdef WITH_EMU
 	tpl_printf(vars, TPLADD, "TMP", "STREAMEMMENABLEDSELECTED%d", cfg.emu_stream_emm_enabled);
@@ -1617,9 +1616,9 @@ static char *send_ncam_config_webif(struct templatevars *vars, struct uriparams 
 	if(IP_ISSET(cfg.http_srvip))
 		{ tpl_addVar(vars, TPLAPPEND, "SERVERIP", cs_inet_ntoa(cfg.http_srvip)); }
 
-	tpl_addVar(vars, TPLADD, "HTTPUSER", cfg.http_user);
-	tpl_addVar(vars, TPLADD, "HTTPPASSWORD", cfg.http_pwd);
-	tpl_addVar(vars, TPLADD, "HTTPNCAMLABEL", cfg.http_ncam_label);
+	tpl_addVar(vars, TPLADD, "HTTPUSER", xml_encode(vars, cfg.http_user));
+	tpl_addVar(vars, TPLADD, "HTTPPASSWORD", xml_encode(vars, cfg.http_pwd));
+	tpl_addVar(vars, TPLADD, "HTTPNCAMLABEL", xml_encode(vars, cfg.http_ncam_label));
 
 	// css style selector
 	tpl_printf(vars, TPLADD, "CSSOPTIONS", "\t\t\t\t\t\t<option value=\"\"%s>embedded</option>\n",
@@ -1630,10 +1629,13 @@ static char *send_ncam_config_webif(struct templatevars *vars, struct uriparams 
 		char path[255];
 		tpl_getFilePathInSubdir(cfg.http_tpl, "", "style", ".css", path, 255);
 		if(file_exists(path))
+		{
+			const char *enc_path = xml_encode(vars, path);
 			tpl_printf(vars, TPLAPPEND, "CSSOPTIONS", "\t\t\t\t\t\t<option value=\"%s\"%s>%s (template)</option>\n",
-					   path,
+					   enc_path,
 					   cfg.http_css && strstr(cfg.http_css, path) ? " selected" : "",
-					   path);
+					   enc_path);
+		}
 	}
 
 	struct dirent **namelist;
@@ -1641,15 +1643,17 @@ static char *send_ncam_config_webif(struct templatevars *vars, struct uriparams 
 
 	if( count >= 0 )
 	{
+		const char *enc_confdir = xml_encode(vars, cs_confdir);
 		for( i = 0 ; i < count; i++ )
 		{
 			if(is_ext(namelist[i]->d_name, ".css"))
 			{
+				const char *enc_dname = xml_encode(vars, namelist[i]->d_name);
 				tpl_printf(vars, TPLAPPEND, "CSSOPTIONS", "\t\t\t\t\t\t<option value=\"%s%s\"%s>%s%s</option>\n",
-						   cs_confdir,
-						   namelist[i]->d_name,
+						   enc_confdir,
+						   enc_dname,
 						   cfg.http_css && strstr(cfg.http_css, namelist[i]->d_name) ? " selected" : "",
-						   cs_confdir, namelist[i]->d_name);
+						   enc_confdir, enc_dname);
 			}
 			free( namelist[i] );
 		}
@@ -1666,25 +1670,25 @@ static char *send_ncam_config_webif(struct templatevars *vars, struct uriparams 
 	if(cfg.http_prepend_embedded_css)
 		{ tpl_addVar(vars, TPLADD, "HTTPPREPENDEMBEDDEDCSS", "checked"); }
 
-	tpl_addVar(vars, TPLADD, "HTTPHELPLANG", cfg.http_help_lang);
-	tpl_addVar(vars, TPLADD, "HTTPLOCALE", cfg.http_locale);
+	tpl_addVar(vars, TPLADD, "HTTPHELPLANG", xml_encode(vars, cfg.http_help_lang));
+	tpl_addVar(vars, TPLADD, "HTTPLOCALE", xml_encode(vars, cfg.http_locale));
 	tpl_printf(vars, TPLADD, "HTTPEMMUCLEAN", "%d", cfg.http_emmu_clean);
 	tpl_printf(vars, TPLADD, "HTTPEMMSCLEAN", "%d", cfg.http_emms_clean);
 	tpl_printf(vars, TPLADD, "HTTPEMMGCLEAN", "%d", cfg.http_emmg_clean);
 	tpl_printf(vars, TPLADD, "HTTPREFRESH", "%d", cfg.http_refresh);
 	tpl_printf(vars, TPLADD, "HTTPMAXREQUESTSIZE", "%d", cfg.http_max_request_size);
 	tpl_printf(vars, TPLADD, "HTTPPOLLREFRESH", "%d", cfg.poll_refresh);
-	tpl_addVar(vars, TPLADD, "HTTPTPL", cfg.http_tpl);
-	tpl_addVar(vars, TPLADD, "HTTPPICONPATH", cfg.http_piconpath);
-	tpl_addVar(vars, TPLADD, "HTTPSCRIPT", cfg.http_script);
-	tpl_addVar(vars, TPLADD, "HTTPJSCRIPT", cfg.http_jscript);
+	tpl_addVar(vars, TPLADD, "HTTPTPL", xml_encode(vars, cfg.http_tpl));
+	tpl_addVar(vars, TPLADD, "HTTPPICONPATH", xml_encode(vars, cfg.http_piconpath));
+	tpl_addVar(vars, TPLADD, "HTTPSCRIPT", xml_encode(vars, cfg.http_script));
+	tpl_addVar(vars, TPLADD, "HTTPJSCRIPT", xml_encode(vars, cfg.http_jscript));
 #ifndef WEBIF_JQUERY
-	tpl_addVar(vars, TPLADD, "HTTPEXTERNJQUERY", cfg.http_extern_jquery);
+	tpl_addVar(vars, TPLADD, "HTTPEXTERNJQUERY", xml_encode(vars, cfg.http_extern_jquery));
 #endif
 	tpl_printf(vars, TPLADD, "HTTPPICONSIZE", "%d", cfg.http_picon_size);
 
 	if(cfg.http_hide_idle_clients > 0) { tpl_addVar(vars, TPLADD, "CHECKED", "checked"); }
-	tpl_addVar(vars, TPLADD, "HTTPHIDETYPE", cfg.http_hide_type);
+	tpl_addVar(vars, TPLADD, "HTTPHIDETYPE", xml_encode(vars, cfg.http_hide_type));
 	if(cfg.http_status_log > 0) { tpl_addVar(vars, TPLADD, "SHOWLOGCHECKED", "checked"); }
 	if(cfg.http_showpicons > 0) { tpl_addVar(vars, TPLADD, "SHOWPICONSCHECKED", "checked"); }
 	if(cfg.http_showmeminfo > 0) { tpl_addVar(vars, TPLADD, "SHOWMEMINFOCHECKED", "checked"); }
@@ -1705,7 +1709,7 @@ static char *send_ncam_config_webif(struct templatevars *vars, struct uriparams 
 		if(cfg.http_dyndns[i][0])
 		{
 			tpl_addVar(vars, TPLAPPEND, "HTTPDYNDNS", i > 0 ? "," : "");
-			tpl_addVar(vars, TPLAPPEND, "HTTPDYNDNS", (char *)cfg.http_dyndns[i]);
+			tpl_addVar(vars, TPLAPPEND, "HTTPDYNDNS", xml_encode(vars, (char *)cfg.http_dyndns[i]));
 		}
 	}
 
@@ -1718,7 +1722,7 @@ static char *send_ncam_config_webif(struct templatevars *vars, struct uriparams 
 
 
 #ifdef WITH_SSL
-	if(cfg.http_cert != NULL) { tpl_addVar(vars, TPLADD, "HTTPCERT", cfg.http_cert); }
+	if(cfg.http_cert != NULL) { tpl_addVar(vars, TPLADD, "HTTPCERT", xml_encode(vars, cfg.http_cert)); }
 	tpl_addVar(vars, TPLADD, "HTTPFORCESECUREMODESELECT", (cfg.https_force_secure_mode == 1) ? "checked" : "");
 	tpl_addVar(vars, TPLADD, "HTTPAUTOCREATECERTSELECT", (cfg.https_auto_create_cert == 1) ? "checked" : "");
 #endif
@@ -1900,7 +1904,7 @@ static char *send_ncam_config_anticasc(struct templatevars *vars, struct uripara
 	tpl_addVar(vars, TPLADD, tpl_getVar(vars, "TMP"), "selected");
 
 	if(cfg.ac_logfile)
-		{ tpl_addVar(vars, TPLADD, "ACLOGFILE", cfg.ac_logfile); }
+		{ tpl_addVar(vars, TPLADD, "ACLOGFILE", xml_encode(vars, cfg.ac_logfile)); }
 	tpl_printf(vars, TPLADD, "FAKEDELAY", "%d", cfg.ac_fakedelay);
 	tpl_printf(vars, TPLADD, "DENYSAMPLES", "%d", cfg.ac_denysamples);
 
@@ -2030,12 +2034,10 @@ static void clear_all_rdr_stats(void)
 	}
 }
 
-#ifdef CS_CACHEEX_AIO
 static inline const char *webif_encode_value(struct templatevars *vars, const char *val, int32_t apicall)
 {
 	return (apicall == 2) ? json_encode(vars, val) : xml_encode(vars, val);
 }
-#endif
 
 static char *send_ncam_reader(struct templatevars *vars, struct uriparams *params, int32_t apicall)
 {
@@ -2218,8 +2220,7 @@ static char *send_ncam_reader(struct templatevars *vars, struct uriparams *param
 #ifdef MODULE_GBOX
 			if(apicall)
 			{
-				tpl_addVar(vars, TPLADD, "LASTGSMS", "");
-				tpl_addVar(vars, TPLADD, "LASTGSMS", rdr->last_gsms);
+				tpl_addVar(vars, TPLADD, "LASTGSMS", webif_encode_value(vars, rdr->last_gsms, apicall));
 			}
 #endif
 			tpl_addVar(vars, TPLADD, "READERNAMEENC", urlencode(vars, rdr->label));
@@ -2623,10 +2624,10 @@ static char *send_ncam_reader_config(struct templatevars *vars, struct uriparams
 		{ tpl_printf(vars, TPLAPPEND, "NCD_KEY", "%02X", rdr->ncd_key[i]); }
 
 	// Pincode
-	tpl_addVar(vars, TPLADD, "PINCODE", rdr->pincode);
+	tpl_addVar(vars, TPLADD, "PINCODE", xml_encode(vars, rdr->pincode));
 
 	// Emmfile Path
-	if(rdr->emmfile) { tpl_addVar(vars, TPLADD, "EMMFILE", (char *)rdr->emmfile); }
+	if(rdr->emmfile) { tpl_addVar(vars, TPLADD, "EMMFILE", xml_encode(vars, (char *)rdr->emmfile)); }
 
 	// Inactivity timeout
 	tpl_printf(vars, TPLADD, "INACTIVITYTIMEOUT", "%d", rdr->tcp_ito);
@@ -3447,17 +3448,17 @@ static char *send_ncam_reader_config(struct templatevars *vars, struct uriparams
 		}
 	if(rdr->gbox_gsms_peer)
 		{
-			tpl_printf(vars, TPLADD, "LASTGSMS", "%s", rdr->last_gsms);
+			tpl_addVar(vars, TPLADD, "LASTGSMS", xml_encode(vars, rdr->last_gsms));
 			tpl_printf(vars, TPLADD, "GBOXGSMSPEER", "%04X", rdr->gbox_gsms_peer);
 		}
 #endif
 
 #ifdef READER_DRECAS
-	tpl_addVar(vars, TPLADD, "STMKEYS", rdr->stmkeys);
+	tpl_addVar(vars, TPLADD, "STMKEYS", xml_encode(vars, rdr->stmkeys));
 #endif
 
 #if defined(READER_DRE) || defined(READER_DRECAS)
-	tpl_addVar(vars, TPLADD, "USERSCRIPT", rdr->userscript);
+	tpl_addVar(vars, TPLADD, "USERSCRIPT", xml_encode(vars, rdr->userscript));
 #endif
 
 #ifdef WITH_EMU
@@ -4468,8 +4469,10 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 				nbx_ver = cc->newbox_version[0] | (cc->newbox_version[1] << 8);
 			}
 
-			tpl_printf(vars, TPLADD, "CLIENTPROTO", "%s (%s-%s)", (char *)proto, cc->remote_version, cc->remote_build);
-			tpl_printf(vars, TPLADD, "CLIENTPROTOSORT", "%s (%s-%s)", (char *)proto, cc->remote_version, cc->remote_build);
+			const char *enc_ver = webif_encode_value(vars, cc->remote_version, apicall);
+			const char *enc_bld = webif_encode_value(vars, cc->remote_build, apicall);
+			tpl_printf(vars, TPLADD, "CLIENTPROTO", "%s (%s-%s)", proto, enc_ver, enc_bld);
+			tpl_printf(vars, TPLADD, "CLIENTPROTOSORT", "%s (%s-%s)", proto, enc_ver, enc_bld);
 			if(cc->multics_mode == 2)
 			{
 				tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "Multics, revision r%s", mcs_ver);
@@ -4518,7 +4521,7 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 				{
 #endif
 #ifdef MODULE_CCCAM
-					tpl_addVar(vars, TPLADD, "CLIENTPROTOTITLE", cc->extended_mode ? cc->remote_ncam : "");
+					tpl_addVar(vars, TPLADD, "CLIENTPROTOTITLE", cc->extended_mode ? webif_encode_value(vars, cc->remote_ncam, apicall) : "");
 #endif
 #if defined(MODULE_CCCAM) && defined(CS_CACHEEX_AIO)
 				}
@@ -4585,8 +4588,8 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 						if(!apicall)
 						{
 							tpl_addVar(vars, TPLADD, "CCA", (char *)picon_proto);
-							tpl_addVar(vars, TPLADD, "CCB", cc->remote_version);
-							tpl_addVar(vars, TPLADD, "CCC", cc->remote_build);
+							tpl_addVar(vars, TPLADD, "CCB", xml_encode(vars, cc->remote_version));
+							tpl_addVar(vars, TPLADD, "CCC", xml_encode(vars, cc->remote_build));
 #if defined(MODULE_CCCAM) && defined(CS_CACHEEX_AIO)
 							if(cl->reader && cl->reader->cacheex.feature_bitfield)
 							{
@@ -4620,7 +4623,7 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 							else
 							{
 #endif
-								tpl_addVar(vars, TPLADD, "CCD", cc->extended_mode ? cc->remote_ncam : "");
+								tpl_addVar(vars, TPLADD, "CCD", cc->extended_mode ? xml_encode(vars, cc->remote_ncam) : "");
 #if defined(MODULE_CCCAM) && defined(CS_CACHEEX_AIO)
 							}
 #endif
@@ -4628,7 +4631,7 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 						}
 						else
 						{
-							tpl_printf(vars, TPLADDONCE, "PROTOICON", "%s_%s_%s",(char *)picon_proto, cc->remote_version, cc->remote_build);
+							tpl_printf(vars, TPLADDONCE, "PROTOICON", "%s_%s_%s", (char *)picon_proto, enc_ver, enc_bld);
 						}
 					}
 					else
@@ -4641,12 +4644,12 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 							{
 								tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "%s [cx-aio %s] missing icon: IC_%s_%s_%s.tpl",
 										(cc->extended_mode ? webif_encode_value(vars, cc->remote_ncam, apicall) : ""),
-										webif_encode_value(vars, cl->reader->cacheex.aio_version, apicall), picon_proto, cc->remote_version, cc->remote_build);
+										webif_encode_value(vars, cl->reader->cacheex.aio_version, apicall), picon_proto, enc_ver, enc_bld);
 							}
 							else if(cl->reader->cacheex.feature_bitfield)
 							{
 								tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "%s [cx-aio < 9.2.3] missing icon: IC_%s_%s_%s.tpl",
-										(cc->extended_mode ? webif_encode_value(vars, cc->remote_ncam, apicall) : ""), picon_proto, cc->remote_version, cc->remote_build);
+										(cc->extended_mode ? webif_encode_value(vars, cc->remote_ncam, apicall) : ""), picon_proto, enc_ver, enc_bld);
 							}
 						}
 						else if(cl->account && cl->account->cacheex.feature_bitfield)
@@ -4655,12 +4658,12 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 							{
 								tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "%s [cx-aio %s] missing icon: IC_%s_%s_%s.tpl",
 										(cc->extended_mode ? webif_encode_value(vars, cc->remote_ncam, apicall) : ""),
-										webif_encode_value(vars, cl->account->cacheex.aio_version, apicall), picon_proto, cc->remote_version, cc->remote_build);
+										webif_encode_value(vars, cl->account->cacheex.aio_version, apicall), picon_proto, enc_ver, enc_bld);
 							}
 							else if(cl->account->cacheex.feature_bitfield)
 							{
 								tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "%s [cx-aio < 9.2.3] missing icon: IC_%s_%s_%s.tpl",
-										(cc->extended_mode ? webif_encode_value(vars, cc->remote_ncam, apicall) : ""), picon_proto, cc->remote_version, cc->remote_build);
+										(cc->extended_mode ? webif_encode_value(vars, cc->remote_ncam, apicall) : ""), picon_proto, enc_ver, enc_bld);
 							}
 						}
 						else
@@ -4668,7 +4671,7 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 #endif
 #ifdef MODULE_CCCAM
 						tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "%s missing icon: IC_%s_%s_%s.tpl",
-								cc->extended_mode ? cc->remote_ncam : "", picon_proto, cc->remote_version, cc->remote_build);
+								cc->extended_mode ? webif_encode_value(vars, cc->remote_ncam, apicall) : "", picon_proto, enc_ver, enc_bld);
 #if defined(MODULE_CCCAM) && defined(CS_CACHEEX_AIO)
 						}
 #endif
@@ -4771,10 +4774,11 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 #ifdef HAVE_DVBAPI
 	if(streq(proto, "dvbapi") && cl->typ == 'c' && strcmp(dvbapi_get_client_name(), ""))
 	{
+		const char *enc_dvbname = webif_encode_value(vars, dvbapi_get_client_name(), apicall);
 		if (!apicall)
-			tpl_printf(vars, TPLADD, "CLIENTPROTO", "<A HREF=\"#\" CLASS=\"tooltip\">%s<SPAN>client: %s<BR>protocol version: %d</SPAN></A>", (char *)proto, dvbapi_get_client_name(), dvbapi_get_client_proto_version());
+			tpl_printf(vars, TPLADD, "CLIENTPROTO", "<A HREF=\"#\" CLASS=\"tooltip\">%s<SPAN>client: %s<BR>protocol version: %d</SPAN></A>", proto, enc_dvbname, dvbapi_get_client_proto_version());
 		else
-			tpl_printf(vars, TPLADD, "CLIENTPROTO", "%s (client: %s, protocol version: %d)", (char *)proto, dvbapi_get_client_name(), dvbapi_get_client_proto_version());
+			tpl_printf(vars, TPLADD, "CLIENTPROTO", "%s (client: %s, protocol version: %d)", proto, enc_dvbname, dvbapi_get_client_proto_version());
 		tpl_printf(vars, TPLADD, "CLIENTPROTOSORT", "%s", proto);
 		return;
 	}
@@ -5516,18 +5520,18 @@ static void print_cards(struct templatevars *vars, struct uriparams *params, str
 		// set previous Link if needed
 		if(offset >= ENTITLEMENT_PAGE_SIZE)
 		{
-			tpl_printf(vars, TPLAPPEND, "CONTROLS", "<A HREF=\"entitlements.html?offset=%d&globallist=%s&amp;label=%s\"> << PREVIOUS < </A>",
+			tpl_printf(vars, TPLAPPEND, "CONTROLS", "<A HREF=\"entitlements.html?offset=%d&amp;globallist=%d&amp;label=%s\"> << PREVIOUS < </A>",
 					   offset - ENTITLEMENT_PAGE_SIZE,
-					   getParam(params, "globallist"),
+					   show_global_list ? 1 : 0,
 					   urlencode(vars, getParam(params, "label")));
 		}
 
 		// set next link if needed
 		if(cardsize > count && offset < cardsize)
 		{
-			tpl_printf(vars, TPLAPPEND, "CONTROLS", "<A HREF=\"entitlements.html?offset=%d&globallist=%s&amp;label=%s\"> > NEXT >> </A>",
+			tpl_printf(vars, TPLAPPEND, "CONTROLS", "<A HREF=\"entitlements.html?offset=%d&amp;globallist=%d&amp;label=%s\"> > NEXT >> </A>",
 					   offset + ENTITLEMENT_PAGE_SIZE,
-					   getParam(params, "globallist"),
+					   show_global_list ? 1 : 0,
 					   urlencode(vars, getParam(params, "label")));
 		}
 
@@ -6646,7 +6650,7 @@ static char *send_ncam_status(struct templatevars * vars, struct uriparams * par
 							{
 								tpl_addVar(vars, TPLADD, "LBLRPSTRVALUE", "no data");
 							}
-							tpl_addVar(vars, TPLADD, "LBLRPVALUE", rdr->label);
+							tpl_addVar(vars, TPLADD, "LBLRPVALUE", xml_encode(vars, rdr->label));
 							tpl_addVar(vars, TPLADD, "LBLRPVALUEENC", urlencode(vars, rdr->label));
 							tpl_addVar(vars, TPLADD, "CLIENTLBVALUE", tpl_getTpl(vars, "CLIENTLBLVALUERP"));
 #else
@@ -7783,18 +7787,19 @@ static char *send_ncam_scanusb(struct templatevars * vars)
 	{
 		do{
 			tpl_addVar(vars, TPLADD, "USBENTRYCLASS", "");
-			if(strstr(path, "Bus "))
+			const char *enc_line = xml_encode(vars, line);
+			if(strstr(line, elems[i + 3])) //match
 			{
-				tpl_addVar(vars, TPLADD, "USBENTRY", path);
+				tpl_addVar(vars, TPLADD, entry, enc_line);
 				tpl_addVar(vars, TPLADD, "USBENTRYCLASS", "CLASS=\"scanusbsubhead\"");
 			}
 			else
 			{
-				tpl_printf(vars, TPLADD, "USBENTRY", "&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;%s", path);
+				tpl_printf(vars, TPLADD, entry, "&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;%s", enc_line);
 			}
 			tpl_addVar(vars, TPLAPPEND, "USBBIT", tpl_getTpl(vars, "SCANUSBBIT"));
 		}
-		while(fgets(path, sizeof(path) - 1, fp) != NULL);
+		while(fgets(line, sizeof(line) - 1, fp) != NULL);
 		pclose(fp);
 	}
 #else
@@ -8446,7 +8451,7 @@ static char *send_ncam_files(struct templatevars * vars, struct uriparams * para
 						truncated = true;
 						break;
 					}
-					tpl_addVar(vars, TPLAPPEND, "FILECONTENT", buffer);
+					tpl_addVar(vars, TPLAPPEND, "FILECONTENT", !apicall ? xml_encode(vars, buffer) : buffer);
 					total_read += strlen(buffer);
 				}
 			}
@@ -8454,7 +8459,7 @@ static char *send_ncam_files(struct templatevars * vars, struct uriparams * para
 
 			if(content)
 			{
-				tpl_addVar(vars, TPLADD, "FILECONTENT", content);
+				tpl_addVar(vars, TPLADD, "FILECONTENT", !apicall ? xml_encode(vars, content) : content);
 				NULLFREE(content);
 			}
 			else if(view_limit > 0 && (has_filter || (is_reg && total_size > view_limit)))
@@ -8491,7 +8496,7 @@ static char *send_ncam_files(struct templatevars * vars, struct uriparams * para
 		tpl_addVar(vars, TPLAPPEND, "FILECONTENT", "File not valid!");
 	}
 
-	tpl_addVar(vars, TPLADD, "PART", file);
+	tpl_addVar(vars, TPLADD, "PART", xml_encode(vars, file));
 	if(is_log_file && !apicall)
 		{ tpl_addVar(vars, TPLADD, "ISLOGFILE", "1"); }
 
@@ -8560,7 +8565,7 @@ static char *send_ncam_failban(struct templatevars * vars, struct uriparams * pa
 	while((v_ban_entry = ll_iter_next(&itr)))
 	{
 		tpl_printf(vars, TPLADD, "IPADDRESS", "%s@%d", cs_inet_ntoa(v_ban_entry->v_ip), v_ban_entry->v_port);
-		tpl_addVar(vars, TPLADD, "VIOLATIONUSER", v_ban_entry->info ? v_ban_entry->info : "unknown");
+		tpl_addVar(vars, TPLADD, "VIOLATIONUSER", xml_encode(vars, v_ban_entry->info ? v_ban_entry->info : "unknown"));
 		struct tm st ;
 		localtime_r(&v_ban_entry->v_time.time, &st); // fix me, we need walltime!
 		if(!apicall)
@@ -8658,7 +8663,7 @@ static bool process_single_emm(struct templatevars * vars, struct s_reader * rdr
 		if('\0' != emmdata[0])
 		{
 			len = cs_strlen(emmdata);
-			tpl_addVar(vars, TPLADD, "EP", strtoupper(emmdata));
+			tpl_addVar(vars, TPLADD, "EP", xml_encode(vars, strtoupper(emmdata)));
 			if(key_atob_l(emmdata, emmhex, len))
 			{
 				tpl_addMsg(vars, "Single EMM has not been sent due to wrong value!");
@@ -8667,7 +8672,7 @@ static bool process_single_emm(struct templatevars * vars, struct s_reader * rdr
 			{
 				len /= 2;
 				snprintf(buff, sizeof(buff), "0x%02X", len);
-				tpl_addVar(vars, TPLADD, "EP", strtoupper(emmdata));
+				tpl_addVar(vars, TPLADD, "EP", xml_encode(vars, strtoupper(emmdata)));
 				tpl_addVar(vars, TPLADD, "SIZE", buff);
 
 				if(send_EMM(rdr, caid, csystem, emmhex, len))
@@ -8791,7 +8796,7 @@ static bool process_emm_file(struct templatevars * vars, struct s_reader * rdr, 
 			}
 			else
 			{
-				snprintf(sMessage, sizeof(sMessage), "Cannot open file '%s' (errno=%d: %s)\n", sFilePath, errno, strerror(errno));
+				snprintf(sMessage, sizeof(sMessage), "Cannot open file '%s' (errno=%d: %s)\n", xml_encode(vars, sFilePath), errno, strerror(errno));
 				tpl_addMsg(vars, sMessage);
 			}
 		}
@@ -8819,8 +8824,8 @@ static char *send_ncam_EMM_running(struct templatevars * vars, struct uriparams 
 	struct s_reader *rdr = NULL;
 
 	setActiveMenu(vars, MNU_READERS);
-	tpl_addVar(vars, TPLADD, "READER", getParam(params, "label"));
-	tpl_addVar(vars, TPLADD, "FNAME", getParam(params, "emmfile"));
+	tpl_addVar(vars, TPLADD, "READER", xml_encode(vars, getParam(params, "label")));
+	tpl_addVar(vars, TPLADD, "FNAME", xml_encode(vars, getParam(params, "emmfile")));
 
 	if(webif_deny_readonly(vars))
 		{ return tpl_getTpl(vars, "EMM_RUNNING"); }
@@ -8883,7 +8888,7 @@ static char *send_ncam_EMM_running(struct templatevars * vars, struct uriparams 
 	else
 	{
 		char sMessage[128] = {0};
-		snprintf(sMessage, sizeof(sMessage), "READER \"%s\" not found!", getParam(params, "label"));
+		snprintf(sMessage, sizeof(sMessage), "READER \"%s\" not found!", xml_encode(vars, getParam(params, "label")));
 		tpl_addMsg(vars, sMessage);
 		tpl_addVar(vars, TPLADD, "READER", "reader not found");
 	}
@@ -8895,7 +8900,7 @@ static char *send_ncam_EMM(struct templatevars * vars, struct uriparams * params
 {
 
 	setActiveMenu(vars, MNU_READERS);
-	tpl_addVar(vars, TPLADD, "READER", getParam(params, "label"));
+	tpl_addVar(vars, TPLADD, "READER", xml_encode(vars, getParam(params, "label")));
 
 	struct s_reader *rdr = NULL;
 	rdr = get_reader_by_label(getParam(params, "label"));
@@ -8936,7 +8941,7 @@ static char *send_ncam_EMM(struct templatevars * vars, struct uriparams * params
 		snprintf(filename, sizeof(filename), "%s_%s.log", rdr->label, emm_types[i]);
 		snprintf(targetfile, sizeof(targetfile), "%s%s%s", emm_path, (emm_path_len > 0 && emm_path[emm_path_len - 1] == '/') ? "" : "/", filename);
 		snprintf(emm_txt, sizeof(emm_txt), "%s_TXT", emm_names[i]);
-		tpl_addVar(vars, TPLADD, emm_txt, filename);
+		tpl_addVar(vars, TPLADD, emm_txt, xml_encode(vars, filename));
 
 		if(stat(targetfile, &sb) == 0 && S_ISREG(sb.st_mode) && (fp = fopen(targetfile, "r")) != NULL)
 		{
@@ -8983,7 +8988,7 @@ static char *send_ncam_EMM(struct templatevars * vars, struct uriparams * params
 				for(emm_d=emmrs;emm_d>0;--emm_d)
 				{
 					snprintf(tmpstr, sizeof(tmpstr), "LINE_%d", emm_d);
-					tpl_printf(vars, TPLAPPEND, emm_names[i], "<a class=\"tosingleemm\" href=\"#\">%s</a>\n", tpl_getVar(vars, tmpstr));
+					tpl_printf(vars, TPLAPPEND, emm_names[i], "<a class=\"tosingleemm\" href=\"#\">%s</a>\n", xml_encode(vars, tpl_getVar(vars, tmpstr)));
 					if(sb.st_size > emm_max_size[i]*1024 && !cfg.http_readonly) { tpl_printf(vars, TPLAPPEND, "EMM_TMP", "%s\n", tpl_getVar(vars, tmpstr)); }
 					tpl_addVar(vars, TPLADD, tmpstr, "");
 				}
@@ -9005,7 +9010,7 @@ static char *send_ncam_EMM(struct templatevars * vars, struct uriparams * params
 							fprintf(fs, "%s", tpl_getVar(vars, "EMM_TMP"));
 							fclose(fs);
 						}
-						tpl_printf(vars, TPLAPPEND, emm_txt, "<br><b>New reduced File created!</b> Size of Original File is higher as %d kB, saved to %s", emm_max_size[i], orgfile);
+						tpl_printf(vars, TPLAPPEND, emm_txt, "<br><b>New reduced File created!</b> Size of Original File is higher as %d kB, saved to %s", emm_max_size[i], xml_encode(vars, orgfile));
 					}
 				}
 				tpl_addVar(vars, TPLADD, "EMM_TMP", "");
@@ -9891,19 +9896,19 @@ static char *send_ncam_ghttp(struct templatevars * vars, struct uriparams * para
 				tpl_addVar(vars, TPLADD, "USERREQ", "<FONT COLOR='red'>(Required)</FONT>");
 				missing = true;
 			}
-			else { tpl_addVar(vars, TPLADD, "GACUSER", getParam(params, "gacuser")); }
+			else { tpl_addVar(vars, TPLADD, "GACUSER", xml_encode(vars, getParam(params, "gacuser"))); }
 			if(cs_strlen(getParam(params, "gacpasswd")) == 0)
 			{
 				tpl_addVar(vars, TPLADD, "PWDREQ", "<FONT COLOR='red'>(Required)</FONT>");
 				missing = true;
 			}
-			else { tpl_addVar(vars, TPLADD, "GACPASSWD", getParam(params, "gacpasswd")); }
+			else { tpl_addVar(vars, TPLADD, "GACPASSWD", xml_encode(vars, getParam(params, "gacpasswd"))); }
 			if(cs_strlen(getParam(params, "gacname")) == 0)
 			{
 				tpl_addVar(vars, TPLADD, "NAMEREQ", "<FONT COLOR='red'>(Required)</FONT>");
 				missing = true;
 			}
-			else { tpl_addVar(vars, TPLADD, "GACNAME", getParam(params, "gacname")); }
+			else { tpl_addVar(vars, TPLADD, "GACNAME", xml_encode(vars, getParam(params, "gacname"))); }
 			if(missing) { return tpl_getTpl(vars, "PREAUTOCONF"); }
 			cs_log("GHttp autoconf requested by WebIF from %s", cs_inet_ntoa(GET_IP()));
 		}
@@ -9938,17 +9943,17 @@ static char *send_ncam_ghttp(struct templatevars * vars, struct uriparams * para
 				parseParams(&tokenprms, token);
 				if(cs_strlen(getParam(&tokenprms, "u")) > 0)
 				{
-					tpl_addVar(vars, TPLADD, "GACUSER", getParam(&tokenprms, "u"));
+					tpl_addVar(vars, TPLADD, "GACUSER", xml_encode(vars, getParam(&tokenprms, "u")));
 					tpl_addVar(vars, TPLADD, "USERRDONLY", "readonly");
 				}
 				if(cs_strlen(getParam(&tokenprms, "p")) > 0)
 				{
-					tpl_addVar(vars, TPLADD, "GACPASSWD", getParam(&tokenprms, "p"));
+					tpl_addVar(vars, TPLADD, "GACPASSWD", xml_encode(vars, getParam(&tokenprms, "p")));
 					tpl_addVar(vars, TPLADD, "PWDRDONLY", "readonly");
 				}
 				if(cs_strlen(getParam(&tokenprms, "n")) > 0)
 				{
-					tpl_addVar(vars, TPLADD, "GACNAME", getParam(&tokenprms, "n"));
+					tpl_addVar(vars, TPLADD, "GACNAME", xml_encode(vars, getParam(&tokenprms, "n")));
 					tpl_addVar(vars, TPLADD, "NAMERDONLY", "readonly");
 				}
 			}
@@ -10323,6 +10328,30 @@ static bool is_api_page(enum webif_page page)
 	return page == WEBIF_PAGE_API_HTML || page == WEBIF_PAGE_API_XML || page == WEBIF_PAGE_API_JSON;
 }
 
+static bool webif_is_valid_jsonp_callback(const char *cb)
+{
+	size_t len = cs_strlen(cb);
+	size_t i;
+	if(len == 0 || len > 64) { return false; }
+	for(i = 0; i < len; ++i)
+	{
+		unsigned char c = (unsigned char)cb[i];
+		if(i == 0 || cb[i - 1] == '.')
+		{
+			if(!(isalpha(c) || c == '_' || c == '$')) { return false; }
+		}
+		else if(c == '.')
+		{
+			if(i + 1 >= len) { return false; }
+		}
+		else if(!(isalnum(c) || c == '_' || c == '$'))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
 static int32_t process_request(FILE * f, IN_ADDR_T in)
 {
 	int32_t ok = 0;
@@ -10673,7 +10702,7 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 #ifdef WEBIF_JQUERY
 			tpl_printf(vars, TPLADD, "SRCJQUERY", "jquery.js?v=%s", CS_REVISION);
 #else
-			tpl_addVar(vars, TPLADD, "SRCJQUERY", cfg.http_extern_jquery);
+			tpl_addVar(vars, TPLADD, "SRCJQUERY", xml_encode(vars, cfg.http_extern_jquery));
 #endif
 
 			if(picon_exists("LOGO")||cs_strlen(tpl_getTpl(vars, "IC_LOGO"))>3)
@@ -10702,9 +10731,10 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 				tpl_addVar(vars, TPLADD, "APISTARTTIME", tbuffer);
 				tpl_printf(vars, TPLADD, "APIRUNTIME", "%" PRId64, (int64_t)now - first_client->login);
 				tpl_printf(vars, TPLADD, "APIREADONLY", "%d", cfg.http_readonly);
-				if(strcmp(getParam(&params, "callback"), ""))
+				const char *cb = getParam(&params, "callback");
+				if(pgidx == WEBIF_PAGE_API_JSON && webif_is_valid_jsonp_callback(cb))
 				{
-					tpl_printf(vars, TPLADD, "CALLBACK", "%s%s", getParam(&params, "callback"), "(");
+					tpl_printf(vars, TPLADD, "CALLBACK", "%s(", cb);
 					tpl_addVar(vars, TPLADD, "ENDBRACKET", ")");
 				}
 

@@ -354,6 +354,15 @@ $(function () {
 		waitForMsg();
 	});
 
+	// delegated confirm dialog for data-confirm attributes
+	$(document).on('click', '[data-confirm]', function (e) {
+		var msg = $(this).attr('data-confirm');
+		if (msg && !confirm(msg)) {
+			e.preventDefault();
+			return false;
+		}
+	});
+
 	// switch reader ON/OFF
 	$("a.switchreader").click(function (e) {
 		e.preventDefault();
@@ -1221,14 +1230,14 @@ function updateStatuspage(data) {
 			}
 			$(container).append(newrow);
 
-			var name1, name2, name3, kill1, kill2, kill3, edit1;
+			var name1, name2, name3, killHref, kill2, kill3, edit1;
 			switch (item.type) {
 			case 'c':
 			case 'm':
 				name1 = 'User';
 				name2 = item.name_enc;
-				kill1 = '" href="status.html?action=kill&threadid=' + item.thid.substring(3, item.thid.length);
-				kill2 = 'Kill'
+				killHref = 'status.html?action=kill&threadid=' + item.thid.substring(3, item.thid.length);
+				kill2 = 'Kill';
 				kill3 = 'ICKIL';
 				edit1 = 'user_edit.html?user=';
 				break;
@@ -1237,42 +1246,68 @@ function updateStatuspage(data) {
 			case 'x':
 				name1 = (item.type == 'r') ? 'Reader' : 'Proxy';
 				name2 = item.rname_enc;
-				kill1 = '" href="status.html?action=restart&label=' + name2;
+				killHref = 'status.html?action=restart&label=' + name2;
 				kill2 = 'Restart';
 				kill3 = 'ICRES';
 				edit1 = 'readerconfig.html?label=';
 				break;
 			}
 			name3 = decodeURIComponent(name2);
+			var descText = item.desc ? '\n' + item.desc.replace('&#13;', '') : '';
 
 			if (!is_nopoll('statuscol0')) {
-				$(uid + " > td.statuscol0").append('<a title="Hide ' +
-					name1 + ': ' + name3 + (item.desc ? '\n' + item.desc.replace('&#13;', '') : '') +
-					'" href="status.html?hide=' +
-					item.thid.substring(3, item.thid.length) +
-					'"><img class="icon" alt="Hide"' +
-					'" src="image?i=ICHID"></img>');
+				$(uid + " > td.statuscol0").append(
+					$('<a>', {
+						title: 'Hide ' + name1 + ': ' + name3 + descText,
+						href: 'status.html?hide=' + item.thid.substring(3, item.thid.length)
+					}).append($('<img>', {
+						'class': 'icon',
+						alt: 'Hide',
+						src: 'image?i=ICHID'
+					}))
+				);
 			}
 
 			if (!is_nopoll('statuscol1')) {
-				$(uid + " > td.statuscol1").append('<a title="' + kill2 + ' ' +
-					name1 + ': ' + name3 + (item.desc ? '\n' + item.desc.replace('&#13;', '') : '') +
-					kill1 + '"><img class="icon" alt="' + kill2 + 
-					'" src="image?i=' + kill3 + '"></img>');
+				$(uid + " > td.statuscol1").append(
+					$('<a>', {
+						title: kill2 + ' ' + name1 + ': ' + name3 + descText,
+						href: killHref
+					}).append($('<img>', {
+						'class': 'icon',
+						alt: kill2,
+						src: 'image?i=' + kill3
+					}))
+				);
 			}
 
 			if (!is_nopoll('statuscol4')) {
 				if (data.ncam.piconenabled == "1" && !item.upicmissing) {
-					$(uid + " > td.statuscol4").append('<a href="' + edit1 + name2 + '"><img class="statususericon" title="Edit ' +
-						name1 + ': ' + name3 + (item.desc ? '\n' + item.desc.replace('&#13;', '') : '') + '" src="image?i=IC_' + name2 + '"></img></a>');
+					$(uid + " > td.statuscol4").append(
+						$('<a>', {
+							href: edit1 + name2
+						}).append($('<img>', {
+							'class': 'statususericon',
+							title: 'Edit ' + name1 + ': ' + name3 + descText,
+							src: 'image?i=IC_' + name2
+						}))
+					);
 				} else {
 					$(uid + " > td.statuscol4").append('<a href="' + edit1 + name2 + '" title="Edit ' + name1 + ': ' +
-						name3 + (item.desc ? '\n' + item.desc.replace('&#13;', '') : '') + '\n' + item.upicmissing + '">' + name3 + '</a>');
+						$(uid + " > td.statuscol4").append(
+						$('<a>', {
+							href: edit1 + name2,
+							title: 'Edit ' + name1 + ': ' + name3 + descText + '\n' + item.upicmissing
+						}).text(name3)
+					);
 				}
 			}
 
 			if (!is_nopoll('statuscol13')) {
-				$(uid + " > td.statuscol13").append('<A HREF="files.html?file=' + data.ncam.srvidfile + '" TITLE="' + item.request + '"/>');
+				$(uid + " > td.statuscol13").append($('<a>', {
+					href: 'files.html?file=' + data.oscam.srvidfile,
+					title: item.request
+				}));
 			}
 
 			if (!is_nopoll('statuscol9')) {
@@ -1308,13 +1343,24 @@ function updateStatuspage(data) {
 			}
 
 			if (!is_nopoll('statuscol4')) {
+				var anonName = decodeURIComponent(item.name_enc);
 				if (data.ncam.piconenabled == "1" && !item.upicmissing) {
-					$(uid + " > td.statuscol4").html('<a href="user_edit.html?user=' + item.name_enc +
-						'"><img class="statususericon" title="Edit User: ' + decodeURIComponent(item.name_enc) + item.desc +
-						'" src="image?i=IC_' + item.name_enc + '"></img></a>');
+					$(uid + " > td.statuscol4").empty().append(
+						$('<a>', {
+							href: 'user_edit.html?user=' + item.name_enc
+						}).append($('<img>', {
+							'class': 'statususericon',
+							title: 'Edit User: ' + anonName + item.desc,
+							src: 'image?i=IC_' + item.name_enc
+						}))
+					);
 				} else {
-					$(uid + " > td.statuscol4").html('<a href="user_edit.html?user=' + item.name_enc + '" title="Edit User: ' +
-						decodeURIComponent(item.name_enc) + item.desc + item.upicmissing + '">' + decodeURIComponent(item.name_enc) + '</a>');
+					$(uid + " > td.statuscol4").empty().append(
+						$('<a>', {
+							href: 'user_edit.html?user=' + item.name_enc,
+							title: 'Edit User: ' + anonName + item.desc + item.upicmissing
+						}).text(anonName)
+					);
 				}
 			}
 		}
@@ -1373,13 +1419,18 @@ function updateStatuspage(data) {
 
 					// if we have no link we create one
 					if (!$(uid + " > td.statuscol13 > a").length) {
-						$(uid + " > td.statuscol13").append('<a href="files.html?file=' + data.ncam.srvidfile + '"/>');
+						$(uid + " > td.statuscol13").append($('<a>', {
+							href: 'files.html?file=' + data.oscam.srvidfile
+						}));
 					}
 					// set title of link as tooltip
 					$(uid + " > td.statuscol13 > a").attr('title', item.request.chname + item.request.chprovider);
 
 					// just to be sure that class of image is set
-					$(uid + " > td.statuscol13 > a > img").attr('class', 'statususericon');
+					newimage = $('<img>', {
+						'class': 'statususericon',
+						src: 'image?i=IC_' + item.request.picon
+					});
 
 					newimage = $('<img class="statususericon" src="image?i=IC_' + item.request.picon + '">');
 					newimage.hide();
@@ -1390,11 +1441,13 @@ function updateStatuspage(data) {
 			} else {
 				// picon is not delivered in JSON - we set the text of column
 				if (item.request.chname && item.request.srvid != '0000') {
-					$(uid + " > td.statuscol13").html('<a href="files.html?file=' + data.ncam.srvidfile + '"/>');
-					$(uid + " > td.statuscol13 > a").html(item.request.chname + item.request.chprovider);
-					$(uid + " > td.statuscol13 > a").attr('title', item.request.chname + item.request.chprovider);
+					var chLink = $('<a>', {
+						href: 'files.html?file=' + data.oscam.srvidfile,
+						title: item.request.chname + item.request.chprovider
+					}).html(item.request.chname + item.request.chprovider);
+					$(uid + " > td.statuscol13").empty().append(chLink);
 				} else {
-					$(uid + " > td.statuscol13").html('');
+					$(uid + " > td.statuscol13").empty();
 				}
 			}
 		}
@@ -1409,8 +1462,11 @@ function updateStatuspage(data) {
 					var name = item.type == 'c' ? item.request.answered.replace(' (cache)', '') : decodeURIComponent(label);
 					if (!$(uid + " > td.statuscol14 > a").length) {
 						$(uid + " > td.statuscol14")
-							.text('')
-							.append('<a href="readerstats.html?label=' + label + '&amp;show=0" TITLE="Show statistics for: ' + name + '">');
+							.empty()
+							.append($('<a>', {
+								href: 'readerstats.html?label=' + label + '&show=0',
+								title: 'Show statistics for: ' + name
+							}));
 					} else {
 						$(uid + " > td.statuscol14 > a")
 							.attr('href','readerstats.html?label=' + label + '&show=0')
