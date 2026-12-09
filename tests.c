@@ -1766,6 +1766,57 @@ static int run_webif_safety_tests(void)
 			}
 		}
 
+		/* 8. parse_modifiedsince (January), parseParams (valueless flags), urldecode/urlencode, xml_encode control chars */
+		{
+			char jan_hdr[] = "If-Modified-Since: Sat, 10 Jan 2026 05:00:00 GMT";
+			time_t jan_ts = parse_modifiedsince(jan_hdr);
+			if(jan_ts <= 0)
+			{
+				printf(" FAIL: parse_modifiedsince failed for January (got %lld)\n", (long long)jan_ts);
+				failures++;
+			}
+
+			char qstr[] = "flag1&key=val+1&flag2&empty=&last=ok";
+			struct uriparams p;
+			memset(&p, 0, sizeof(p));
+			parseParams(&p, qstr);
+			if(strcmp(getParam(&p, "key"), "val 1") != 0
+				|| strcmp(getParam(&p, "last"), "ok") != 0
+				|| strcmp(getParam(&p, "flag1"), "") != 0)
+			{
+				printf(" FAIL: parseParams valueless flag handling broken (key=\"%s\" last=\"%s\")\n",
+					getParam(&p, "key"), getParam(&p, "last"));
+				failures++;
+			}
+
+			char u1[] = "a%00b%ZZc%2Fd";
+			urldecode(u1);
+			if(strcmp(u1, "a%00b%ZZc/d") != 0)
+			{
+				printf(" FAIL: urldecode unexpected result \"%s\"\n", u1);
+				failures++;
+			}
+
+			struct templatevars *vars = tpl_create();
+			if(vars)
+			{
+				if(strcmp(urlencode(vars, NULL), "") != 0)
+				{
+					printf(" FAIL: urlencode(NULL) did not return empty string\n");
+					failures++;
+				}
+				const char ctrl[] = "A\x01\x07\t\n\r\x1f" "B";
+				char *xout = xml_encode(vars, ctrl);
+				if(strcmp(xout, "A\t\n&#13;B") != 0)
+				{
+					printf(" FAIL: xml_encode control-char handling got \"%s\"\n", xout);
+					failures++;
+				}
+				tpl_clear(vars);
+			}
+			else { failures++; }
+		}
+
 		webif_test_remove_file(tmpdir, "T_HDR_EOF.tpl");
 		webif_test_remove_file(tmpdir, "T_HDR_SHORT.tpl");
 		webif_test_remove_file(tmpdir, "T_HDR_CHUNK.tpl");

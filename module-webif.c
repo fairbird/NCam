@@ -9867,14 +9867,14 @@ static char *send_ncam_image(struct templatevars * vars, FILE * f, struct uripar
 				if(cs_strlen(tpl_getTplPath(wanted, tpl_path, path, 255)) > 0 && stat(path, &st) == 0 && S_ISREG(st.st_mode))
 				{
 					disktpl = 1;
-					if((time_t)st.st_mtime < modifiedheader)
+					if(modifiedheader > 0 && (time_t)st.st_mtime <= modifiedheader)
 					{
 						send_header304(f, extraheader);
 						return "1";
 					}
 				}
 			}
-			if(disktpl == 0 && first_client->login < modifiedheader)
+			if(disktpl == 0 && modifiedheader > 0 && first_client->login <= modifiedheader)
 			{
 				send_header304(f, extraheader);
 				return "1";

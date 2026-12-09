@@ -412,7 +412,7 @@ char *tpl_getTplPath(const char *name, const char *path, char *result, uint32_t 
 }
 
 #define check_conf(CONFIG_VAR, text) \
-		if (config_enabled(CONFIG_VAR) && strncmp(#CONFIG_VAR, text, len) == 0) { ok = 1; break; }
+		if (config_enabled(CONFIG_VAR) && strcmp(#CONFIG_VAR, text) == 0) { ok = 1; break; }
 
 /* Returns an unparsed template either from disk or from internal templates.
 	 Note: You must free() the result after using it and you may get NULL if an error occured!*/
@@ -476,7 +476,6 @@ char *tpl_getUnparsedTpl(const char *name, int8_t removeHeader, const char *subd
 										int8_t ok = 0;
 										for(ptr2 = strtok_r(ptr1, ",", &saveptr2); (ptr2) && ok == 0 ; ptr2 = strtok_r(NULL, ",", &saveptr2))
 										{
-											size_t len = cs_strlen(ptr2);
 											check_conf(WITH_CARDREADER, ptr2);
 											check_conf(CARDREADER_PHOENIX, ptr2);
 											check_conf(CARDREADER_DRECAS, ptr2);
@@ -521,7 +520,7 @@ char *tpl_getUnparsedTpl(const char *name, int8_t removeHeader, const char *subd
 											check_conf(MODULE_PANDORA, ptr2);
 											check_conf(MODULE_RADEGAST, ptr2);
 											check_conf(MODULE_SERIAL, ptr2);
-											check_conf(MODULE_CW_CYCLE_CHECK, ptr2);
+											check_conf(CW_CYCLE_CHECK, ptr2);
 											check_conf(READER_BULCRYPT, ptr2);
 											check_conf(READER_CONAX, ptr2);
 											check_conf(READER_CRYPTOWORKS, ptr2);
@@ -715,7 +714,7 @@ int32_t tpl_saveIncludedTpls(const char *path)
 		{
 			if(strncmp(tpl->tpl_name, "IC", 2) != 0)
 			{
-				fprintf(fp, "<!--NCam;%d;%s;%s;%s-->\n", crc32(0, (uint8_t *)tpl->tpl_data, tpl->tpl_data_len), CS_VERSION, CS_REVISION, tpl->tpl_deps);
+				fprintf(fp, "<!--MCam;%lu;%s;%s;%s-->\n", (unsigned long)crc32(0L, (uint8_t *)tpl->tpl_data, tpl->tpl_data_len), CS_VERSION, CS_GIT_COMMIT, tpl->tpl_deps);
 			}
 			fwrite(tpl->tpl_data, tpl->tpl_data_len, 1, fp);
 			fclose(fp);
@@ -741,7 +740,7 @@ void tpl_checkOneDirDiskRevisions(const char *subdir)
 			char *tplorg = tpl_getUnparsedTpl(tpl->tpl_name, 0, subdir);
 			if(!tplorg) { continue; }
 			unsigned long checksum = 0, curchecksum = crc32(0L, (uint8_t *)tpl->tpl_data, tpl->tpl_data_len);
-			char *ifdefs = "", *pch1 = strstr(tplorg, "<!--NCam");
+			char *pch1 = strstr(tplorg, "<!--NCam");
 			if(pch1 != NULL)
 			{
 				char *version = "?", *revision = "?";
@@ -753,23 +752,22 @@ void tpl_checkOneDirDiskRevisions(const char *subdir)
 					{
 						int32_t j;
 						char *ptr1, *saveptr1 = NULL;
-						for(j = 0, ptr1 = strtok_r(pch1 + 10, ";", &saveptr1); (ptr1) && j < 4 ; ptr1 = strtok_r(NULL, ";", &saveptr1), j++)
+						for(j = 0, ptr1 = strtok_r(pch1 + 10, ";", &saveptr1); (ptr1) && j < 3 ; ptr1 = strtok_r(NULL, ";", &saveptr1), j++)
 						{
 							if(j == 0) { checksum = strtoul(ptr1, NULL, 10); }
 							else if(j == 1) { version = ptr1; }
 							else if(j == 2) { revision = ptr1; }
-							else if(j == 3) { ifdefs = ptr1; }
 						}
 					}
 				}
 				if(checksum != curchecksum)
 				{
-					cs_log("WARNING: Your http disk template %s was created for an older revision of NCam and was changed in original NCam (%s,r%s). Please consider upgrading it!", path, version, revision);
+					cs_log("WARNING: Your http disk template %s was created for an older revision of NCam and was changed in original NCam (%s, %s). Please consider upgrading it!", path, version, revision);
 				}
 				else { error = 0; }
 			}
 			else { cs_log("WARNING: Your http disk template %s is in the old template format without revision info. Please consider upgrading it!", path); }
-			if(error) { cs_log("If you are sure that it is current, add the following line at the beginning of the template to suppress this warning: <!--NCam;%lu;%s;%s;%s-->", curchecksum, CS_VERSION, CS_REVISION, ifdefs); }
+			if(error) { cs_log("If you are sure that it is current, add the following line at the beginning of the template to suppress this warning: <!--NCam;%lu;%s;%s;%s-->", curchecksum, CS_VERSION, CS_GIT_COMMIT, tpl->tpl_deps); }
 			NULLFREE(tplorg);
 		}
 	}
@@ -796,8 +794,10 @@ void tpl_checkDiskRevisions(void)
 				free(entries[n]);
 				continue;
 			}
-			snprintf(dirpath, 255, "%.31s%.31s", cfg.http_tpl, entries[n]->d_name);
-			if(stat(dirpath, &s) == 0)
+			size_t tpl_len = cs_strlen(cfg.http_tpl);
+			const char *sep = (tpl_len > 0 && cfg.http_tpl[tpl_len - 1] != '/') ? "/" : "";
+			int dlen = snprintf(dirpath, sizeof(dirpath), "%s%s%s", cfg.http_tpl, sep, entries[n]->d_name);
+			if(dlen > 0 && (size_t)dlen < sizeof(dirpath) && stat(dirpath, &s) == 0)
 			{
 				if(s.st_mode & S_IFDIR)
 				{
@@ -818,34 +818,36 @@ void tpl_checkDiskRevisions(void)
 }
 
 /* Helper function for urldecode.*/
-static int32_t x2i(int32_t i)
+static int32_t x2i(unsigned char i)
 {
-	i = toupper(i);
-	i = i - '0';
-	if(i > 9) { i = i - 'A' + '9' + 1; }
-	return i;
+	i = (unsigned char)toupper(i);
+	if(i >= '0' && i <= '9') { return i - '0'; }
+	return i - 'A' + 10;
 }
 
 /* Decodes values in a http url. Note: The original value is modified! */
 void urldecode(char *s)
 {
-	int32_t c, c1, n;
+	int32_t c, n;
 	char *t;
+	if(!s) { return; }
 	t = s;
 	n = cs_strlen(s);
 	while(n > 0)
 	{
-		c = *s++;
+		c = (unsigned char)*s++;
 		if(c == '+') { c = ' '; }
-		else if(c == '%' && n > 2)
+		else if(c == '%' && n > 2 && isxdigit((unsigned char)s[0]) && isxdigit((unsigned char)s[1]))
 		{
-			c = *s++;
-			c1 = c;
-			c = *s++;
-			c = 16 * x2i(c1) + x2i(c);
-			n -= 2;
+			int32_t decoded = 16 * x2i((unsigned char)s[0]) + x2i((unsigned char)s[1]);
+			if(decoded != 0)
+			{
+				c = decoded;
+				s += 2;
+				n -= 2;
+			}
 		}
-		*t++ = c;
+		*t++ = (char)c;
 		n--;
 	}
 	*t = 0;
@@ -855,19 +857,21 @@ void urldecode(char *s)
 char *urlencode(struct templatevars *vars, const char *str)
 {
 	char *buf;
+	if(!str) { return ""; }
 	if(!cs_malloc(&buf, cs_strlen(str) * 3 + 1)) { return ""; }
 	const char *pstr = str;
 	char *pbuf = buf;
 
 	while(*pstr)
 	{
-		if(isalnum((uint8_t)*pstr) || *pstr == '-' || *pstr == '_' || *pstr == '.' || *pstr == '~') { *pbuf++ = *pstr; }
-		else if(*pstr == ' ') { *pbuf++ = '+'; }
+		unsigned char ch = (unsigned char)*pstr;
+		if(isalnum(ch) || ch == '-' || ch == '_' || ch == '.' || ch == '~') { *pbuf++ = (char)ch; }
+		else if(ch == ' ') { *pbuf++ = '+'; }
 		else
 		{
 			*pbuf++ = '%';
-			*pbuf++ = to_hex(*pstr >> 4);
-			*pbuf++ = to_hex(*pstr & 15);
+			*pbuf++ = to_hex(ch >> 4);
+			*pbuf++ = to_hex(ch & 15);
 		}
 		++pstr;
 	}
@@ -884,7 +888,6 @@ char *xml_encode(struct templatevars *vars, const char *chartoencode)
 	if(!chartoencode) { return ""; }
 	int32_t i, pos = 0, len = cs_strlen(chartoencode);
 	char *encoded;
-	char buffer[7];
 	/* In worst case, every character could get converted to 6 chars (we only support ASCII, for Unicode it would be 7)*/
 	if(!cs_malloc(&encoded, len * 6 + 1)) { return ""; }
 	for(i = 0; i < len; ++i)
@@ -908,20 +911,25 @@ char *xml_encode(struct templatevars *vars, const char *chartoencode)
 			memcpy(encoded + pos, "&quot;", 6);
 			pos += 6;
 			break;
+		case '\t':
+			encoded[pos++] = '\t';
+			break;
 		case '\'':
 			memcpy(encoded + pos, "&#39;", 5);
 			pos += 5;
 			break; // &apos; not supported on older IE
 		case '\n':
-			memcpy(encoded + pos, "\n", 1);
-			pos += 1;
+			encoded[pos++] = '\n';
+			break;
+		case '\r':
+			memcpy(encoded + pos, "&#13;", 5);
+			pos += 5;
 			break;
 		default:
 			if(tmp < 32 || (cfg.http_utf8 != 1 && tmp > 127))
 			{
-				snprintf(buffer, 7, "&#%d;", tmp);
-				memcpy(encoded + pos, buffer, cs_strlen(buffer));
-				pos += cs_strlen(buffer);
+				/* XML 1.0 forbids control characters other than HT, LF, CR */
+				break;
 			}
 			else
 			{

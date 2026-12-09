@@ -98,7 +98,7 @@ time_t parse_modifiedsince(char *value)
 				break;
 			}
 		}
-		if(day > 0 && day < 32 && month > 0 && year > 0 && year < 9999 && hour > -1 && hour < 24 && minutes > -1 && minutes < 60 && seconds > -1 && seconds < 60)
+		if(day > 0 && day < 32 && month >= 0 && year > 0 && year < 9999 && hour > -1 && hour < 24 && minutes > -1 && minutes < 60 && seconds > -1 && seconds < 60)
 		{
 			struct tm timeinfo;
 			memset(&timeinfo, 0, sizeof(timeinfo));
@@ -553,7 +553,10 @@ bool webif_write_all(const char *buf, FILE *f, size_t len)
 
 int32_t webif_write(char *buf, FILE *f)
 {
-	return webif_write_raw(buf, f, cs_strlen(buf));
+	size_t len = cs_strlen(buf);
+	if(!webif_write_all(buf, f, len))
+		{ return -1; }
+	return (len > (size_t)INT32_MAX) ? INT32_MAX : (int32_t)len;
 }
 
 int32_t webif_read(char *buf, int32_t num, FILE *f)
@@ -803,13 +806,13 @@ void send_file(FILE *f, char *filename, char *subdir, time_t modifiedheader, uin
 
 	size = cs_strlen(result);
 
-	if((etagheader == 0 && moddate < modifiedheader) || (etagheader > 0 && (uint32_t)crc32(0L, (uint8_t *)result, size) == etagheader))
+	if((etagheader == 0 && modifiedheader > 0 && moddate <= modifiedheader) || (etagheader > 0 && (uint32_t)crc32(0L, (uint8_t *)result, size) == etagheader))
 	{
 		send_header304(f, extraheader);
 	}
 	else
 	{
-		send_headers(f, 200, "OK", NULL, mimetype, 0, size, result, 0);
+		send_headers(f, 200, "OK", extraheader, mimetype, 1, size, result, 0);
 		webif_write(result, f);
 	}
 	if(allocated) { NULLFREE(allocated); }
@@ -828,10 +831,25 @@ void parseParams(struct uriparams *params, char *pch)
 	//value; pch2 points to the beginning of the currently parsed string, pch is the current position
 	int32_t parsemode = 1;
 
+	if(!params || !pch) { return; }
 	pch2 = pch;
 	while(pch[0] != '\0')
 	{
-		if((parsemode == 1 && pch[0] == '=') || (parsemode == -1 && pch[0] == '&'))
+		if(parsemode == 1 && pch[0] == '&')
+		{
+			/* Valueless flag parameter (e.g. ?foo&bar=1): store with empty value */
+			pch[0] = '\0';
+			if(pch2[0] != '\0')
+			{
+				urldecode(pch2);
+				if(params->paramcount >= MAXGETPARAMS) { break; }
+				params->params[params->paramcount] = pch2;
+				params->values[params->paramcount] = pch;
+				++params->paramcount;
+			}
+			pch2 = pch + 1;
+		}
+		else if((parsemode == 1 && pch[0] == '=') || (parsemode == -1 && pch[0] == '&'))
 		{
 			pch[0] = '\0';
 			urldecode(pch2);
@@ -851,7 +869,7 @@ void parseParams(struct uriparams *params, char *pch)
 		++pch;
 	}
 	/* last value wasn't processed in the loop yet... */
-	if(parsemode == -1 && params->paramcount <= MAXGETPARAMS)
+	if(parsemode == -1 && params->paramcount > 0 && params->paramcount <= MAXGETPARAMS)
 	{
 		urldecode(pch2);
 		params->values[params->paramcount - 1] = pch2;
@@ -925,26 +943,26 @@ int8_t get_stats_linux(const pid_t pid, struct pstat* result)
 	}
 
 	// read values from /proc/pid/stat
-	uint64_t rss;
+	uint64_t rss = 0;
 	if (fscanf(f_pstat, "%*d %*s %*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %" SCNd64
 				"%" SCNd64 "%" SCNd64 "%" SCNd64 "%*d %*d %*d %*d %*u %" SCNu64 "%" SCNu64,
 				&result->utime_ticks,&result->stime_ticks,
 				&result->cutime_ticks,&result->cstime_ticks,&result->vsize,
-				&rss) == EOF)
+				&rss) != 6)
 	{
 		fclose(f_pstat);
 		fclose(f_stat);
 		return -1;
 	}
 	fclose(f_pstat);
-	result->rss = rss * getpagesize();
+	result->rss = rss * (uint64_t)getpagesize();
 
 	// read+calc cpu total time from /proc/stat
 	int64_t cpu_time[10] = {0,0,0,0,0,0,0,0,0,0};
 	if (fscanf(f_stat, "%*s %" SCNd64 "%" SCNd64 "%" SCNd64 "%" SCNd64 "%" SCNd64 "%" SCNd64 "%" SCNd64 "%" SCNd64 "%" SCNd64 "%" SCNd64,
 				&cpu_time[0], &cpu_time[1], &cpu_time[2], &cpu_time[3],
 				&cpu_time[4], &cpu_time[5], &cpu_time[6], &cpu_time[7],
-				&cpu_time[8], &cpu_time[9]) == EOF)
+				&cpu_time[8], &cpu_time[9]) < 4)
 	{
 		fclose(f_stat);
 		return -1;
@@ -963,7 +981,7 @@ int8_t get_stats_linux(const pid_t pid, struct pstat* result)
 	if (fd ) {
 		char line[256];
 		while(fgets(line, sizeof(line), fd)) {
-			if(sscanf(line, "Cached: %" PRId64" \n kB", &meminfo_cached) == 1){
+			if(sscanf(line, "Cached: %" SCNu64 " kB", &meminfo_cached) == 1){
 				break;
 			}
 		}
@@ -988,6 +1006,7 @@ int8_t get_stats_linux(const pid_t pid, struct pstat* result)
 	struct sysinfo info;
 	float shiftfloat = (float)(1 << SI_LOAD_SHIFT);
 	if (!sysinfo(&info)) {
+		uint64_t mem_unit = info.mem_unit ? (uint64_t)info.mem_unit : 1;
 		// processes
 		result->info_procs = info_procs;
 		// cpu load
@@ -995,15 +1014,15 @@ int8_t get_stats_linux(const pid_t pid, struct pstat* result)
 		result->cpu_avg[1] = (float) info.loads[1] / shiftfloat;
 		result->cpu_avg[2] = (float) info.loads[2] / shiftfloat;
 		// meminfo
-		result->mem_total = info.totalram  * info.mem_unit;
-		result->mem_free = info.freeram * info.mem_unit;
+		result->mem_total = (uint64_t)info.totalram * mem_unit;
+		result->mem_free = (uint64_t)info.freeram * mem_unit;
 		result->mem_used = result->mem_total - result->mem_free;
-		result->mem_buff = info.bufferram * info.mem_unit;
+		result->mem_buff = (uint64_t)info.bufferram * mem_unit;
 		result->mem_cached = meminfo_cached * 1024;
 		result->mem_freem = result->mem_free + result->mem_buff + result->mem_cached;
-		result->mem_share = info.sharedram * info.mem_unit;
-		result->mem_total_swap = info.totalswap * info.mem_unit;
-		result->mem_free_swap = info.freeswap * info.mem_unit;
+		result->mem_share = (uint64_t)info.sharedram * mem_unit;
+		result->mem_total_swap = (uint64_t)info.totalswap * mem_unit;
+		result->mem_free_swap = (uint64_t)info.freeswap * mem_unit;
 		result->mem_used_swap = result->mem_total_swap - result->mem_free_swap;
 	}
 
@@ -1023,7 +1042,7 @@ void calc_cpu_usage_pct(struct pstat* cur_usage, struct pstat* last_usage)
 	//time difference between cur_usage/last_usage when created / in sec
 	cur_usage->gone_refresh = comp_timeb(&cur_usage->time_started, &last_usage->time_started)/1000;
 
-	if(cur_usage->gone_refresh < 1){
+	if(cur_usage->gone_refresh < 1 || total_time_diff <= 0.0){
 		//set to N/A since result may provide wrong results (/proc not updated)
 		cur_usage->check_available |= (1 << 9);
 		cur_usage->check_available |= (1 << 10);
