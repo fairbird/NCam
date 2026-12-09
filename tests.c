@@ -1980,6 +1980,46 @@ static int32_t run_rwlock_tests(void)
 	return failures;
 }
 
+static int run_mk_t_tests(void)
+{
+	int failures = 0;
+	struct s_auth acc;
+	char *s;
+
+	printf("mk_t_allowedtimeframe / mk_t_allowedprotocols leak & formatting tests\n");
+
+	memset(&acc, 0, sizeof(acc));
+	s = mk_t_allowedtimeframe(&acc);
+	if(strcmp(s, "") != 0)
+	{
+		printf("  FAIL: unset allowedtimeframe returned \"%s\"\n", s);
+		failures++;
+	}
+	free_mk_t(s);
+
+	// Set flag with empty bitmap must also free and return ""
+	acc.allowedtimeframe_set = 1;
+	s = mk_t_allowedtimeframe(&acc);
+	if(strcmp(s, "") != 0)
+	{
+		printf("  FAIL: empty-bitmap allowedtimeframe returned \"%s\"\n", s);
+		failures++;
+	}
+	free_mk_t(s);
+
+	// Unknown high bit in allowedprotocols must not leak an empty buffer
+	acc.allowedprotocols = (1 << 14);
+	s = mk_t_allowedprotocols(&acc);
+	if(strcmp(s, "") != 0)
+	{
+		printf("  FAIL: unknown-bit allowedprotocols returned \"%s\"\n", s);
+		failures++;
+	}
+	free_mk_t(s);
+
+	return failures;
+}
+
 int run_all_tests(void)
 {
 	int failures = 0;
@@ -2234,6 +2274,7 @@ int run_all_tests(void)
 	};
 	failures += run_parser_test(&caidtab_test);
 
+	failures += run_mk_t_tests();
 	failures += run_crypto_tests();
 	failures += run_rwlock_tests();
 #ifdef WEBIF

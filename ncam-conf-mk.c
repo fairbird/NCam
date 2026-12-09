@@ -997,7 +997,7 @@ char *mk_t_emmbylen(struct s_reader *rdr)
 	}
 
 	// the trailing zero is already included: it's the first ","
-	if(!cs_malloc(&value, needed))
+	if(!needed || !cs_malloc(&value, needed))
 		{ return ""; }
 
 	pos = value;
@@ -1038,10 +1038,15 @@ char *mk_t_allowedprotocols(struct s_auth *account)
 	{
 		if((account->allowedprotocols & tmp) == tmp)
 		{
-			pos += snprintf(value + pos, needed, "%s%s", dot, tag[i]);
+			pos += snprintf(value + pos, needed - pos, "%s%s", dot, tag[i]);
 			dot = ",";
 		}
 		tmp = tmp << 1;
+	}
+	if(!value[0])
+	{
+		NULLFREE(value);
+		return "";
 	}
 	return value;
 }
@@ -1053,20 +1058,21 @@ char *mk_t_allowedprotocols(struct s_auth *account)
 
 char *mk_t_allowedtimeframe(struct s_auth *account)
 {
+	if(!account || !account->allowedtimeframe_set)
+		{ return ""; }
+
 	char *result;
 	if(!cs_malloc(&result, MAXALLOWEDTF))
 		{ return ""; }
 
-	if(account->allowedtimeframe_set)
-	{
-		char mytime[8];
-		uint8_t day;
-		uint8_t value_in_day = 0;
-		uint8_t intime = 0;
-		uint8_t minutes =0;
-		uint8_t hours;
-		char septime[2] = {'\0'};
-		char sepday[2] = {'\0'};
+	char mytime[8];
+	uint8_t day;
+	uint8_t value_in_day = 0;
+	uint8_t intime = 0;
+	uint8_t minutes =0;
+	uint8_t hours;
+	char septime[2] = {'\0'};
+	char sepday[2] = {'\0'};
 
 		for(day = 0; day < SIZE_SHORTDAY; day++)
 		{
@@ -1117,10 +1123,11 @@ char *mk_t_allowedtimeframe(struct s_auth *account)
 			}
 			value_in_day = 0;
 		}
-	}
-	else
+
+	if(!result[0])
 	{
-		result = "";
+		NULLFREE(result);
+		return "";
 	}
 	return result;
 }
