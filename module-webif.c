@@ -1976,9 +1976,11 @@ static char *send_ncam_config(struct templatevars *vars, struct uriparams *param
 
 static void inactivate_reader(struct s_reader *rdr)
 {
-	struct s_client *cl = rdr->client;
-	if(cl)
-		{ kill_thread(cl); }
+	rdr->enable = 0;
+	if(rdr->client)
+		{ restart_cardreader(rdr, 1); }
+	else
+		{ remove_reader_from_active(rdr); }
 }
 
 static bool picon_exists(char *name)
@@ -2135,7 +2137,9 @@ static char *send_ncam_reader(struct templatevars *vars, struct uriparams *param
 			if(rdr)
 			{
 				inactivate_reader(rdr);
+				cs_writelock(__func__, &readerlist_lock);
 				ll_remove(configured_readers, rdr);
+				cs_writeunlock(__func__, &readerlist_lock);
 
 				free_reader(rdr);
 
@@ -2276,7 +2280,7 @@ static char *send_ncam_reader(struct templatevars *vars, struct uriparams *param
 					tpl_addVar(vars, TPLADDONCE, "READERCLASS", "connected");
 				}
 
-				tpl_addVar(vars, TPLADD, "READERIP", cs_inet_ntoa(rdr->client->ip));
+				tpl_addVar(vars, TPLADD, "READERIP", cl ? cs_inet_ntoa(cl->ip) : "");
 			}
 			else
 			{
@@ -4803,20 +4807,20 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 static void kill_account_thread(struct s_auth *account)
 {
 	struct s_client *cl;
+	cs_readlock(__func__, &clientlist_lock);
 	for(cl = first_client->next; cl ; cl = cl->next)
 	{
 		if(cl->account == account)
 		{
+			cl->aureader_list = NULL;
+			cl->account = first_client->account;
 			if(get_module(cl)->type & MOD_CONN_NET)
 			{
 				kill_thread(cl);
 			}
-			else
-			{
-				cl->account = first_client->account;
-			}
 		}
 	}
+	cs_readunlock(__func__, &clientlist_lock);
 }
 
 static char *send_ncam_user_config(struct templatevars *vars, struct uriparams *params, int32_t apicall)
@@ -4854,9 +4858,9 @@ static char *send_ncam_user_config(struct templatevars *vars, struct uriparams *
 						{ cfg.account = account->next; }
 					else
 						{ account_prev->next = account->next; }
-					ll_clear(account->aureader_list);
+					account->next = NULL;
 					kill_account_thread(account);
-					add_garbage(account);
+					init_free_userdb(account);
 					found = 1;
 					break;
 				}
@@ -6015,16 +6019,17 @@ static char *send_ncam_status(struct templatevars * vars, struct uriparams * par
 		if(cs_strlen(cptr) > 1)
 			{ sscanf(cptr, "%p", (void **)(void *)&cl); }
 
-		if(cl && is_valid_client(cl))
+		if(cl && is_valid_client(cl) && (cl->typ == 'c' || cl->typ == 'm'))
 		{
-			if(is_dvbapi_usr(cl->account->usr))
+			const char *cl_usr = username(cl);
+			if(cl->account && is_dvbapi_usr(cl->account->usr))
 			{
-				cs_log("WebIF from %s requests to kill dvbapi client %s -> ignoring!",  cs_inet_ntoa(GET_IP()), cl->account->usr);
+				cs_log("WebIF from %s requests to kill dvbapi client %s -> ignoring!", cs_inet_ntoa(GET_IP()), cl_usr);
 			}
 			else
 			{
 				kill_thread(cl);
-				cs_log("Client %s killed by WebIF from %s", cl->account->usr, cs_inet_ntoa(GET_IP()));
+				cs_log("Client %s killed by WebIF from %s", cl_usr, cs_inet_ntoa(GET_IP()));
 			}
 		}
 	}
@@ -6471,7 +6476,7 @@ static char *send_ncam_status(struct templatevars * vars, struct uriparams * par
 					tpl_addVar(vars, TPLADD, "CLIENTLASTRESPONSETIMEHIST", value);
 					free_mk_t(value);
 
-					if((isec < cfg.hideclient_to || cfg.hideclient_to == 0 || is_dvbapi_usr(cl->account->usr)) && (cl->typ == 'c' || cl->typ == 'p' || cl->typ == 'r'))
+					if((cl->typ == 'c' || cl->typ == 'p' || cl->typ == 'r') && (isec < cfg.hideclient_to || cfg.hideclient_to == 0 || (cl->typ == 'c' && cl->account && is_dvbapi_usr(cl->account->usr))))
 					{
 						if(((cl->typ == 'c')) && (cl->lastreader[0]))
 						{
@@ -8526,8 +8531,9 @@ static char *send_ncam_failban(struct templatevars * vars, struct uriparams * pa
 		if(strcmp(getParam(params, "intip"), "all") == 0)
 		{
 			// clear whole list
-			while(ll_iter_next(&itr))
+			while((v_ban_entry = ll_iter_next(&itr)))
 			{
+				NULLFREE(v_ban_entry->info);
 				ll_iter_remove_data(&itr);
 			}
 		}
@@ -8539,6 +8545,7 @@ static char *send_ncam_failban(struct templatevars * vars, struct uriparams * pa
 			{
 				if(IP_EQUAL(v_ban_entry->v_ip, ip2delete))
 				{
+					NULLFREE(v_ban_entry->info);
 					ll_iter_remove_data(&itr);
 					break;
 				}
@@ -8603,11 +8610,11 @@ static char *send_ncam_failban(struct templatevars * vars, struct uriparams * pa
 
 static bool send_EMM(struct s_reader * rdr, uint16_t caid, const struct s_cardsystem *csystem, const uint8_t *emmhex, uint32_t len)
 {
-	if(NULL != rdr && NULL != emmhex && 0 != len)
+	if(NULL != rdr && NULL != rdr->client && NULL != emmhex && 0 != len)
 	{
 		EMM_PACKET *emm_pack = NULL;
 
-		if(cs_malloc(&emm_pack, sizeof(EMM_PACKET)))
+		if(len <= sizeof(emm_pack->emm) && cs_malloc(&emm_pack, sizeof(EMM_PACKET)))
 		{
 			struct s_client *webif_client = cur_client();
 			webif_client->grp = ~(group_t)0; /* to access to all readers */
@@ -8629,8 +8636,7 @@ static bool send_EMM(struct s_reader * rdr, uint16_t caid, const struct s_cardsy
 			}
 
 			cs_log_dbg(D_EMM, "emm is being sent to reader %s.", rdr->label);
-			add_job(rdr->client, ACTION_READER_EMM, emm_pack, sizeof(EMM_PACKET));
-			return true;
+			return add_job(rdr->client, ACTION_READER_EMM, emm_pack, sizeof(EMM_PACKET)) != 0;
 		}
 	}
 
@@ -8726,7 +8732,8 @@ static bool process_emm_file(struct templatevars * vars, struct s_reader * rdr, 
 					if(send_EMM(rdr, caid, csystem, emmhex, len))
 					{
 						++wemms;
-						int32_t jcount = ll_count(rdr->client->joblist);
+						struct s_client *cl = rdr->client;
+						int32_t jcount = cl ? ll_count(cl->joblist) : 0;
 						if (jcount > 200)
 						{
 							/* Give more time to process EMMs */
@@ -9457,11 +9464,15 @@ static char *send_ncam_api(struct templatevars * vars, FILE * f, struct uriparam
 					tpl_addVar(vars, TPLADD, "CLIENTUSER", xml_encode(vars, usr));
 					if(cl->typ == 'c' || cl->typ == 'm')
 					{
-						tpl_addVar(vars, TPLADD, "CLIENTDESCRIPTION", xml_encode(vars, cl->account->description ? cl->account->description : ""));
+						tpl_addVar(vars, TPLADD, "CLIENTDESCRIPTION", xml_encode(vars, (cl->account && cl->account->description) ? cl->account->description : ""));
 					}
 					else if(cl->typ == 'p' || cl->typ == 'r')
 					{
-						tpl_addVar(vars, TPLADD, "CLIENTDESCRIPTION", xml_encode(vars, cl->reader->description ? cl->reader->description : ""));
+						tpl_addVar(vars, TPLADD, "CLIENTDESCRIPTION", xml_encode(vars, (cl->reader && cl->reader->description) ? cl->reader->description : ""));
+					}
+					else
+					{
+						tpl_addVar(vars, TPLADD, "CLIENTDESCRIPTION", "");
 					}
 					tpl_printf(vars, TPLADD, "CLIENTLASTRESPONSETIME", "%d", cl->cwlastresptime ? cl->cwlastresptime : -1);
 					tpl_printf(vars, TPLADD, "CLIENTIDLESECS", "%d", isec);
@@ -9514,7 +9525,33 @@ static char *send_ncam_api(struct templatevars * vars, FILE * f, struct uriparam
 			if(rdr)
 			{
 				char api_msg[150];
+				char *cmd_str = getParam(params, "cmd");
+				size_t rawlen = cs_strlen(cmd_str);
+				if(rawlen == 0)
+				{
+					tpl_addVar(vars, TPLADD, "APIERRORMESSAGE", "Missing parameter 'cmd'!");
+					return tpl_getTpl(vars, "APIERROR");
+				}
+				if((rawlen & 1) != 0)
+				{
+					tpl_addVar(vars, TPLADD, "APIERRORMESSAGE", "'cmd' has not been sent due to wrong value!");
+					return tpl_getTpl(vars, "APIERROR");
+				}
 				CMD_PACKET *cmd_pack = NULL;
+				if(rawlen / 2 > sizeof(cmd_pack->cmd))
+				{
+					snprintf(api_msg, sizeof(api_msg), "Command would exceed %lu bytes!", (long unsigned int)sizeof(cmd_pack->cmd));
+					tpl_addVar(vars, TPLADD, "APIERRORMESSAGE", api_msg);
+					return tpl_getTpl(vars, "APIERROR");
+				}
+				struct s_client *cl = rdr->client;
+				if(!(rdr->enable == 1 && cl && cl->typ == 'r'))
+				{
+					snprintf(api_msg, sizeof(api_msg), "Reader '%s' is not suitable!", xml_encode(vars, rdr->label));
+					tpl_addVar(vars, TPLADD, "APIERRORMESSAGE", api_msg);
+					return tpl_getTpl(vars, "APIERROR");
+				}
+
 				if(!cs_malloc(&cmd_pack, sizeof(CMD_PACKET)))
 				{
 					tpl_addVar(vars, TPLADD, "APIERRORMESSAGE", "cs_malloc failed!");
@@ -9523,45 +9560,20 @@ static char *send_ncam_api(struct templatevars * vars, FILE * f, struct uriparam
 				struct s_client *webif_client = cur_client();
 				webif_client->grp = ~(group_t)0;  // access all readers
 
-				memset(cmd_pack, '0', sizeof(CMD_PACKET));
+				memset(cmd_pack, 0, sizeof(CMD_PACKET));
 				cmd_pack->client = webif_client;
-				cmd_pack->cmdlen = strlen(getParam(params, "cmd")) / 2;
+				cmd_pack->cmdlen = (int16_t)(rawlen / 2);
 
-				if(cmd_pack->cmdlen > 0 && abs(cmd_pack->cmdlen) <= sizeof(cmd_pack->cmd))
+				if(key_atob_l(cmd_str, cmd_pack->cmd, cmd_pack->cmdlen * 2))
 				{
-					if(key_atob_l(getParam(params, "cmd"), cmd_pack->cmd, cmd_pack->cmdlen*2))
-					{
-						tpl_addVar(vars, TPLADD, "APIERRORMESSAGE", "'cmd' has not been sent due to wrong value!");
-						return tpl_getTpl(vars, "APIERROR");
-					}
-				}
-				else
-				{
-					if(cmd_pack->cmdlen)
-					{
-						snprintf(api_msg, sizeof(api_msg), "Command would exceed %lu bytes!", (long unsigned int)sizeof(cmd_pack->cmd));
-						tpl_addVar(vars, TPLADD, "APIERRORMESSAGE", api_msg);
-					}
-					else
-					{
-						tpl_addVar(vars, TPLADD, "APIERRORMESSAGE", "Missing parameter 'cmd'!");
-					}
+					NULLFREE(cmd_pack);
+					tpl_addVar(vars, TPLADD, "APIERRORMESSAGE", "'cmd' has not been sent due to wrong value!");
 					return tpl_getTpl(vars, "APIERROR");
 				}
 
-				struct s_client *cl = rdr->client;
-				if(rdr->enable == 1 && cl && cl->typ == 'r')
-				{
-					add_job(cl, ACTION_READER_SENDCMD, cmd_pack, sizeof(CMD_PACKET));
-					tpl_addVar(vars, TPLADD, "APICONFIRMMESSAGE", "command sent");
-					return tpl_getTpl(vars, "APICONFIRMATION");
-				}
-				else
-				{
-					snprintf(api_msg, sizeof(api_msg), "Reader '%s' is not suitable!", xml_encode(vars, rdr->label));
-					tpl_addVar(vars, TPLADD, "APIERRORMESSAGE", api_msg);
-					return tpl_getTpl(vars, "APIERROR");
-				}
+				add_job(cl, ACTION_READER_SENDCMD, cmd_pack, sizeof(CMD_PACKET));
+				tpl_addVar(vars, TPLADD, "APICONFIRMMESSAGE", "command sent");
+				return tpl_getTpl(vars, "APICONFIRMATION");
 			}
 			else
 			{
@@ -10430,7 +10442,7 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 				if(cs_dblevel & D_CLIENT)
 				{
 					if(cs_realloc(&authheader, len + 1))
-						{ cs_strncpy(authheader, str1, len); }
+						{ cs_strncpy(authheader, str1, len + 1); }
 				}
 				authok = check_auth(str1, method, path, addr, expectednonce, opaque);
 			}
@@ -10469,11 +10481,18 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 			if(authok != 1)
 			{
 				snprintf(authheadertmp, sizeof(authheadertmp), "WWW-Authenticate: Digest algorithm=\"MD5\", realm=\"%s\", qop=\"auth\", opaque=\"%s\", nonce=\"%s\"", AUTHREALM, opaque, expectednonce);
-				if(authok == 2) { cs_strncpy(authheadertmp + cs_strlen(authheadertmp), ", stale=true", 13); }
+				if(authok == 2)
+				{
+					cs_strncpy(authheadertmp + cs_strlen(authheadertmp), ", stale=true", 13);
+				}
 			}
 			else
-				{ snprintf(authheadertmp, sizeof(authheadertmp), "Authentication-Info: nextnonce=\"%s\"", expectednonce); }
+			{
+				snprintf(authheadertmp, sizeof(authheadertmp), "Authentication-Info: nextnonce=\"%s\"", expectednonce);
+			}
+
 			extraheader = authheadertmp;
+
 			if(authok != 1)
 			{
 				char *msg = "Access denied.\n";
@@ -10481,11 +10500,18 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 				webif_write(msg, f);
 				NULLFREE(authheader);
 				NULLFREE(filebuf);
-				if(*keepalive) { continue; }
-				else { return 0; }
+				if(*keepalive) {
+					continue;
+				} else {
+					return 0;
+				}
 			}
+			NULLFREE(authheader);
 		}
-		else { NULLFREE(authheader); }
+		else
+		{
+			NULLFREE(authheader);
+		}
 
 		/*build page*/
 		if(pgidx == WEBIF_PAGE_CSS)
