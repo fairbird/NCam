@@ -120,7 +120,7 @@ static void readfile(const char *filename, uint8_t **data, size_t *data_len)
 
 static bool is_text(char *filename)
 {
-	char *ext = strchr(basename(filename), '.');
+	char *ext = strrchr(basename(filename), '.');
 	if(ext)
 	{
 		ext++;
@@ -136,7 +136,7 @@ static bool is_text(char *filename)
 
 static uint8_t mime_type_from_filename(char *filename)
 {
-	char *ext = strchr(basename(filename), '.');
+	char *ext = strrchr(basename(filename), '.');
 	if(ext)
 	{
 		ext++;
@@ -147,6 +147,33 @@ static uint8_t mime_type_from_filename(char *filename)
 		else if(strcmp(ext, "jpg") == 0) { return 4; }
 	}
 	return 0;
+}
+
+static bool is_symbol_defined(const char *defined, const char *sym)
+{
+	const char *p = defined;
+	size_t sym_len;
+	if(!defined || !sym || !sym[0])
+		{ return false; }
+	sym_len = strlen(sym);
+	while(*p)
+	{
+		const char *line_start;
+		size_t line_len;
+		while(*p && isspace((unsigned char)*p))
+			{ p++; }
+		if(!*p)
+			{ break; }
+		line_start = p;
+		while(*p && *p != '\n' && *p != '\r')
+			{ p++; }
+		line_len = (size_t)(p - line_start);
+		while(line_len > 0 && isspace((unsigned char)line_start[line_len - 1]))
+			{ line_len--; }
+		if(line_len == sym_len && memcmp(line_start, sym, sym_len) == 0)
+			{ return true; }
+	}
+	return false;
 }
 
 static void parse_index_file(char *filename)
@@ -201,16 +228,18 @@ static void parse_index_file(char *filename)
 				int def_found=0;
 				char *ptr, *saveptr1 = NULL;
 				char *deps_sep = strdup(deps);
+				if(!deps_sep)
+					{ die("strdup failed\n"); }
 	 			for(ptr = strtok_r(deps_sep, ",", &saveptr1); ptr; ptr = strtok_r(NULL, ",", &saveptr1))
 	 			{
-					if(strstr((char *)is_defined, ptr))
+					if(is_symbol_defined((const char *)is_defined, ptr))
 	 					{ def_found = 1; }
 	 			}
 				free(deps_sep);
 				if(!def_found)
 					{ continue; }
 			}
-			else if( !strstr((char *)is_defined, deps))
+			else if(!is_symbol_defined((const char *)is_defined, deps))
 				{ continue; }
 		}
 		if(!strlen(ident) || !strlen(file))
