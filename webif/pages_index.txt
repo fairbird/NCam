@@ -10,6 +10,7 @@ JSONCACHEEX                   api.json/cacheex.json                             
 JSONCACHEEXBIT                api.json/cacheexbit.json                                    CS_CACHEEX
 JSONENTITLEMENTS              api.json/entitlements.json
 JSONENTITLEMENTBIT            api.json/entitlementbit.json
+JSONERROR                     api.json/error.json
 JSONFOOTER                    api.json/footer.json
 JSONHEADER                    api.json/header.json
 JSONREADER                    api.json/reader.json
