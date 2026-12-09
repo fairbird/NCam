@@ -1312,9 +1312,10 @@ static char *send_ncam_config_gbox(struct templatevars *vars, struct uriparams *
 			n=0;
 			for (ptr1 = strtok_r(tmp_gbox_dest_peers, ",", &saveptr1); (ptr1); ptr1 = strtok_r(NULL, ",", &saveptr1))
 			{
-				s=trim(ptr1);
-				if ((n < GBOX_MAX_DEST_PEERS) && (s[strspn(s, "0123456789abcdefABCDEF")] == 0))
-				{ cfg.gbox_dest_peers[n++] = a2i(trim(ptr1), cs_strlen(trim(ptr1))); }
+				ptr1 = trim(ptr1);
+				s = ptr1;
+				if((n < GBOX_MAX_DEST_PEERS) && s[0] != '\0' && (s[strspn(s, "0123456789abcdefABCDEF")] == 0))
+				{ cfg.gbox_dest_peers[n++] = a2i(ptr1, cs_strlen(ptr1)); }
 			}
 			cfg.gbox_dest_peers_num = n;
 			/*
@@ -1326,12 +1327,13 @@ static char *send_ncam_config_gbox(struct templatevars *vars, struct uriparams *
 				if(isbroadcast == NULL)
 				{
 					n =0;
-					for (i = 0, ptr1 = strtok_r(local_gbox_dest_peers, ",", &saveptr1); (i < 4) && (ptr1); ptr1 = strtok_r(NULL, ",", &saveptr1))
+					for(i = 0, ptr1 = strtok_r(local_gbox_dest_peers, ",", &saveptr1); (i < 4) && (ptr1); i++, ptr1 = strtok_r(NULL, ",", &saveptr1))
 					{
+						ptr1 = trim(ptr1);
 						s=ptr1;
-						if ((n < GBOX_MAX_DEST_PEERS) && (s[strspn(s, "0123456789abcdefABCDEF")] == 0))
+						if((n < GBOX_MAX_DEST_PEERS) && s[0] != '\0' && (s[strspn(s, "0123456789abcdefABCDEF")] == 0))
 						{
-							gbox_dest_peers_tmp = a2i(ptr1, 4);
+							gbox_dest_peers_tmp = a2i(ptr1, cs_strlen(ptr1));
 							if(gbox_direct_send_gsms(gbox_dest_peers_tmp, cfg.gbox_msg_type, cfg.gbox_msg_txt)) { cs_log("GBOX  message sent to[%04X] type[%d] text[%s] ", gbox_dest_peers_tmp, cfg.gbox_msg_type, cfg.gbox_msg_txt);}
 							n++;
 						}
@@ -2567,20 +2569,44 @@ static char *send_ncam_reader_config(struct templatevars *vars, struct uriparams
 		if(webif_deny_readonly(vars))
 			{ return send_ncam_reader(vars, params, 0); }
 		// Add new reader
-		struct s_reader *newrdr;
+		struct s_reader *newrdr, *existing;
+		LL_ITER itr;
+		bool duplicate = false;
 		if(!cs_malloc(&newrdr, sizeof(struct s_reader))) { return "0"; }
+		reader_set_defaults(newrdr);
 		for(i = 0; i < (*params).paramcount; ++i)
 		{
 			if(strcmp((*params).params[i], "action"))
 				{ chk_reader((*params).params[i], (*params).values[i], newrdr); }
 		}
+		if(!newrdr->label[0])
+		{
+			free_reader(newrdr);
+			tpl_addMsg(vars, "Reader label must not be empty!");
+			return send_ncam_reader(vars, params, 0);
+		}
 		module_reader_set(newrdr);
-		reader_ = newrdr->label;
-		reader_set_defaults(newrdr);
 		newrdr->enable = 0; // do not start the reader because must configured before
 		cs_writelock(__func__, &readerlist_lock);
+		itr = ll_iter_create(configured_readers);
+		while((existing = ll_iter_next(&itr)))
+		{
+			if(streq(existing->label, newrdr->label))
+			{
+				duplicate = true;
+				break;
+			}
+		}
+		if(duplicate)
+		{
+			cs_writeunlock(__func__, &readerlist_lock);
+			free_reader(newrdr);
+			tpl_addMsg(vars, "Reader label already exists!");
+			return send_ncam_reader(vars, params, 0);
+		}
 		ll_append(configured_readers, newrdr);
 		cs_writeunlock(__func__, &readerlist_lock);
+		reader_ = newrdr->label;
 		tpl_addMsg(vars, "New Reader has been added with default settings");
 	}
 	else if(strcmp(getParam(params, "action"), "Save") == 0)
@@ -2589,7 +2615,10 @@ static char *send_ncam_reader_config(struct templatevars *vars, struct uriparams
 		{
 			rdr = get_reader_by_label(getParam(params, "label"));
 			if(!rdr)
-				{ return NULL; }
+			{
+				tpl_addMsg(vars, "Reader does not exist!");
+				return send_ncam_reader(vars, params, 0);
+			}
 			//if (is_network_reader(rdr))
 			//  inactivate_reader(rdr); //Stop reader before reinitialization
 			char servicelabels[1024] = "";
@@ -2616,31 +2645,31 @@ static char *send_ncam_reader_config(struct templatevars *vars, struct uriparams
 			chk_reader("lb_whitelist_services", servicelabelslb, rdr);
 			chk_reader("lb_priority_services", servicelabelslbprio, rdr);
 
+			if(write_server() != 0) { tpl_addMsg(vars, "Write Config failed!"); } else { tpl_addMsg(vars, "Reader config updated and saved"); }
+
 			if(is_network_reader(rdr) || rdr->typ == R_EMU)    //physical readers make trouble if re-started
 			{
-				if(rdr)
-					{
-						if(rdr->typ != R_GBOX)
-							{
-								restart_cardreader(rdr, 1);
-							}
+				if(rdr->typ != R_GBOX)
+				{
+					restart_cardreader(rdr, 1);
+				}
 #ifdef MODULE_GBOX
-						else
-							{
-								//cs_log("SAVE - single gbox reader %s restarted by WebIf", rdr->label);
-								restart_gbox_peer(rdr->label, 0, 0);
-							}
+				else
+				{
+					//cs_log("SAVE - single gbox reader %s restarted by WebIf", rdr->label);
+					restart_gbox_peer(rdr->label, 0, 0);
+				}
 #endif
-					}
 			}
-
-			if(write_server() != 0) { tpl_addMsg(vars, "Write Config failed!"); } else { tpl_addMsg(vars, "Reader config updated and saved"); }
 		}
 	}
 
 	rdr = get_reader_by_label(reader_);
 	if(!rdr)
-		{ return NULL; }
+	{
+		tpl_addMsg(vars, "Reader does not exist!");
+		return send_ncam_reader(vars, params, 0);
+	}
 
 	// Label, Description
 	tpl_addVar(vars, TPLADD, "READERNAME", xml_encode(vars, rdr->label));
@@ -3953,7 +3982,7 @@ static char *send_ncam_reader_stats(struct templatevars *vars, struct uriparams 
 		}
 	}
 
-	tpl_printf(vars, TPLADD, "TOTALECM", "%'" PRIu64, ecmcount);
+	tpl_printf(vars, TPLADD, "TOTALECM", useLocal ? "%'" PRIu64 : "%" PRIu64, ecmcount);
 
 	if(!apicall)
 		{ return tpl_getTpl(vars, "READERSTATS"); }
@@ -4064,10 +4093,10 @@ static char *send_ncam_user_config_edit(struct templatevars *vars, struct uripar
 			}
 			chk_account("services", servicelabels, account);
 
-			refresh_ncam(REFR_CLIENTS);
-
 			if(write_userdb() != 0) { tpl_addMsg(vars, "Write Config failed!"); }
 			else if(strcmp(getParam(params, "action"), "Save As") != 0) { tpl_addMsg(vars, "User Account updated and saved"); }
+
+			refresh_ncam(REFR_CLIENTS);
 		}
 	}
 
@@ -5580,7 +5609,7 @@ static void print_cards(struct templatevars *vars, struct uriparams *params, str
 		}
 
 		// set next link if needed
-		if(cardsize > count && offset < cardsize)
+		if(cardsize > ENTITLEMENT_PAGE_SIZE && offset < cardsize - ENTITLEMENT_PAGE_SIZE)
 		{
 			tpl_printf(vars, TPLAPPEND, "CONTROLS", "<A HREF=\"entitlements.html?offset=%d&amp;globallist=%d&amp;label=%s\"> > NEXT >> </A>",
 					   offset + ENTITLEMENT_PAGE_SIZE,
@@ -6591,7 +6620,7 @@ static char *send_ncam_status(struct templatevars * vars, struct uriparams * par
 								}
 								tpl_addVar(vars, TPLAPPEND, "CLIENTLBVALUE", tpl_getTpl(vars, "CLIENTLBLVALUEBIT"));
 #else
-								tpl_printf(vars, TPLAPPEND, "CLIENTLBVALUE", "%s (%'d ms)", xml_encode(vars, cl->lastreader), cl->cwlastresptime);
+								tpl_printf(vars, TPLAPPEND, "CLIENTLBVALUE", useLocal ? "%s (%'d ms)" : "%s (%d ms)", xml_encode(vars, cl->lastreader), cl->cwlastresptime);
 #endif
 							}
 							if(cl->last_caid == NO_CAID_VALUE || isec > cfg.hideclient_to) tpl_addVar(vars, TPLADD, "CLIENTLBVALUE", "");
@@ -7297,6 +7326,8 @@ static char *send_ncam_status(struct templatevars * vars, struct uriparams * par
 		{ return tpl_getTpl(vars, "STATUS"); }
 }
 
+static char *send_ncam_services(struct templatevars * vars, struct uriparams * params);
+
 static char *send_ncam_services_edit(struct templatevars * vars, struct uriparams * params)
 {
 	struct s_sidtab *sidtab, *ptr;
@@ -7329,7 +7360,7 @@ static char *send_ncam_services_edit(struct templatevars * vars, struct uriparam
 			cs_log("webif: cannot add service '%s' (limit %d reached)", label[0] ? label : "<new>", MAX_SIDBITS);
 			tpl_addMsg(vars, "Maximum number of services reached");
 			tpl_addMsg(vars, "No new service can be added");
-			return tpl_getTpl(vars, "SERVICESBIT");
+			return send_ncam_services(vars, params);
 		}
 
 		i = 1;
@@ -8269,19 +8300,35 @@ static void send_ncam_file_download(FILE *f, struct uriparams *params, char *ext
 	fclose(fp);
 }
 
+static void webif_truncate_regular_logfile(const char *targetfile)
+{
+	struct stat st;
+	int fd;
+	if(!targetfile || !targetfile[0])
+		{ return; }
+	if(streq(targetfile, "stdout") || streq(targetfile, "syslog") || streq(targetfile, "null") || strstr(targetfile, "/dev/"))
+		{ return; }
+	if(stat(targetfile, &st) != 0 || !S_ISREG(st.st_mode))
+		{ return; }
+	fd = open(targetfile, O_WRONLY);
+	if(fd >= 0)
+	{
+		if(fstat(fd, &st) == 0 && S_ISREG(st.st_mode))
+		{
+			if(ftruncate(fd, 0) != 0)
+				{ cs_log_dbg(D_TRACE, "WebIf: failed to truncate log file %s", targetfile); }
+		}
+		close(fd);
+	}
+}
+
+
 static void webif_process_logfile(struct templatevars * vars, struct uriparams * params, char *targetfile, size_t targetfile_len)
 {
 	snprintf(targetfile, targetfile_len, "%s", ESTR(cfg.logfile));
 	if(strcmp(getParam(params, "clear"), "logfile") == 0 && !webif_deny_readonly(vars))
 	{
-		if(cs_strlen(targetfile) > 0)
-		{
-			FILE *file = fopen(targetfile, "w");
-			if (file != NULL)
-			{
-				fclose(file);
-			}
-		}
+		webif_truncate_regular_logfile(targetfile);
 	}
 #ifdef WITH_DEBUG
 	// Debuglevel Selector
@@ -8334,14 +8381,7 @@ static void webif_process_userfile(struct templatevars * vars, struct uriparams 
 	snprintf(targetfile, targetfile_len, "%s", ESTR(cfg.usrfile));
 	if(strcmp(getParam(params, "clear"), "usrfile") == 0 && !webif_deny_readonly(vars))
 	{
-		if(cs_strlen(targetfile) > 0)
-		{
-			FILE *file = fopen(targetfile, "w");
-			if (file)
-			{
-				fclose(file);
-			}
-		}
+		webif_truncate_regular_logfile(targetfile);
 	}
 	if(!cfg.disableuserfile)
 	{
@@ -9138,7 +9178,7 @@ static char *send_ncam_EMM(struct templatevars * vars, struct uriparams * params
 
 		if(stat(targetfile, &sb) == 0 && S_ISREG(sb.st_mode) && (fp = fopen(targetfile, "r")) != NULL)
 		{
-			tpl_printf(vars, TPLAPPEND, emm_txt, " (Size: %'.2f kB)", (double)sb.st_size/1024);
+			tpl_printf(vars, TPLAPPEND, emm_txt, useLocal ? " (Size: %'.2f kB)" : " (Size: %.2f kB)", (double)sb.st_size/1024);
 
 			if(emm_max_size[i]>=0)
 			{
@@ -9177,7 +9217,7 @@ static char *send_ncam_EMM(struct templatevars * vars, struct uriparams * params
 				}
 				tpl_addVar(vars, TPLADD, "EMM_TMP", "");
 
-				tpl_printf(vars, TPLAPPEND, emm_txt, ": %'d different EMM's from a total off %'d Entries", emmrs,emms);
+				tpl_printf(vars, TPLAPPEND, emm_txt, useLocal ? ": %'u different EMM's from a total of %'u Entries" : ": %u different EMM's from a total of %u Entries", emmrs, emms);
 				for(emm_d=emmrs;emm_d>0;--emm_d)
 				{
 					snprintf(tmpstr, sizeof(tmpstr), "LINE_%d", emm_d);
