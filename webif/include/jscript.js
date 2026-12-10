@@ -1337,8 +1337,7 @@ function updateStatuspage(data) {
 						}))
 					);
 				} else {
-					$(uid + " > td.statuscol4").append('<a href="' + edit1 + name2 + '" title="Edit ' + name1 + ': ' +
-						$(uid + " > td.statuscol4").append(
+					$(uid + " > td.statuscol4").append(
 						$('<a>', {
 							href: edit1 + name2,
 							title: 'Edit ' + name1 + ': ' + name3 + descText + '\n' + item.upicmissing
