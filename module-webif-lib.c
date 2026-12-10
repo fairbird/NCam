@@ -677,8 +677,7 @@ void send_headers(FILE *f, int32_t status, char *title, char *extra, char *mime,
 		{ webif_buf_appendf(&pos, &rem, "Connection: Keep-Alive\r\n"); }
 	else
 		{ webif_buf_appendf(&pos, &rem, "Connection: close\r\n"); }
-	webif_buf_appendf(&pos, &rem, "\r\n")
-	snprintf(pos, sizeof(buf) - (pos - buf), "\r\n");
+	webif_buf_appendf(&pos, &rem, "\r\n");
 	if(forcePlain == 1) { fwrite(buf, 1, cs_strlen(buf), f); }
 	else { webif_write(buf, f); }
 }

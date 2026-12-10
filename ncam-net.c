@@ -773,7 +773,7 @@ int32_t bind_with_wait(int32_t fd, const struct sockaddr *addr, socklen_t addrle
 int32_t start_listener(struct s_module *module, struct s_port *port)
 {
 	int32_t ov = 1, is_udp, i;
-	har ptxt[2][64];
+	char ptxt[2][64];
 	struct SOCKADDR sad; // structure to hold server's address
 	socklen_t sad_len;
 

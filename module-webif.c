@@ -2290,7 +2290,6 @@ static char *send_ncam_reader(struct templatevars *vars, struct uriparams *param
 
 	int jsondelimiter = 0;
 	int existing_insert = 0;
-	int8_t isactive = 0;
 
 	int32_t total_readers = 0;
 	int32_t disabled_readers = 0;
@@ -2786,15 +2785,8 @@ static char *send_ncam_reader_config(struct templatevars *vars, struct uriparams
 	tpl_addVar(vars, TPLADD, "DISABLESERVERFILTERCHECKED", (rdr->ncd_disable_server_filt == 1) ? "checked" : "");
 
 	// Stealth mode
-	if(!apicall)
-	{
-		tpl_printf(vars, TPLADD, "TMP", "NDCSTEALTHSELECTED%d", rdr->ncd_stealth);
-		tpl_addVar(vars, TPLADD, tpl_getVar(vars, "TMP"), "selected");
-	}
-	else
-	{
-		tpl_printf(vars, TPLADD, "NDCSTEALTHSELECTEDVALUE", "%d", rdr->ncd_stealth);
-	}
+	tpl_printf(vars, TPLADD, "TMP", "NDCSTEALTHSELECTED%d", rdr->ncd_stealth);
+	tpl_addVar(vars, TPLADD, tpl_getVar(vars, "TMP"), "selected");
 
 #ifdef MODULE_GHTTP
 	// Use SSL
@@ -2930,26 +2922,12 @@ static char *send_ncam_reader_config(struct templatevars *vars, struct uriparams
 		{ tpl_printf(vars, TPLAPPEND, "RSAKEY_TIGER", "%02X", rdr->rsa_mod_tiger[i]); }
 
 	// Tiger EMM Reassembly
-	if(!apicall)
-	{
-		tpl_addVar(vars, TPLADD, "TIGEREMMREASSEMBLY", (rdr->tiger_emm_reassembly == 1) ? "checked" : "");
-	}
-	else
-	{
-		tpl_addVar(vars, TPLADD, "TIGEREMMREASSEMBLYVALUE", (rdr->tiger_emm_reassembly == 1) ? "1" : "0");
-	}
+	tpl_addVar(vars, TPLADD, "TIGEREMMREASSEMBLY", (rdr->tiger_emm_reassembly == 1) ? "checked" : "");
 
 	// Tiger Save EMM mode
-	if(!apicall)
-	{
-		tpl_addVar(vars, TPLADD, "TIGERSAVEEMMSEL0", (rdr->tiger_save_emm == 0) ? "selected" : "");
-		tpl_addVar(vars, TPLADD, "TIGERSAVEEMMSEL1", (rdr->tiger_save_emm == 1) ? "selected" : "");
-		tpl_addVar(vars, TPLADD, "TIGERSAVEEMMSEL2", (rdr->tiger_save_emm == 2) ? "selected" : "");
-	}
-	else
-	{
-		tpl_printf(vars, TPLADD, "TIGERSAVEEMMVALUE", "%d", rdr->tiger_save_emm);
-	}
+	tpl_addVar(vars, TPLADD, "TIGERSAVEEMMSEL0", (rdr->tiger_save_emm == 0) ? "selected" : "");
+	tpl_addVar(vars, TPLADD, "TIGERSAVEEMMSEL1", (rdr->tiger_save_emm == 1) ? "selected" : "");
+	tpl_addVar(vars, TPLADD, "TIGERSAVEEMMSEL2", (rdr->tiger_save_emm == 2) ? "selected" : "");
 
 	// Tiger Round Keys
 	for(i = 0; i < rdr->tiger_round_keys_length; i++)
@@ -3427,14 +3405,7 @@ static char *send_ncam_reader_config(struct templatevars *vars, struct uriparams
 	free_mk_t(value);
 
 	// Date-coded BISS keys
-	if(!apicall)
-	{
-		tpl_addVar(vars, TPLADD, "EMUDATECODEDENABLED", (rdr->emu_datecodedenabled == 1) ? "checked" : "");
-	}
-	else
-	{
-		tpl_addVar(vars, TPLADD, "EMUDATECODEDENABLED", (rdr->emu_datecodedenabled == 1) ? "1" : "0");
-	}
+	tpl_addVar(vars, TPLADD, "EMUDATECODEDENABLED", (rdr->emu_datecodedenabled == 1) ? "checked" : "");
 #endif
 
 	tpl_addVar(vars, TPLADD, "PROTOCOL", reader_get_type_desc(rdr, 0));
@@ -3470,15 +3441,8 @@ static char *send_ncam_reader_config(struct templatevars *vars, struct uriparams
 	case R_EMU :
 		tpl_addVar(vars, TPLAPPEND, "READERDEPENDINGCONFIG", tpl_getTpl(vars, "READERCONFIGEMUBIT"));
 #if defined WITH_EMU
-		if(!apicall)
-		{
-			tpl_addVar(vars, TPLADD, "ECMDBMODESEL0", (rdr->ecmdb_mode == 0) ? "selected" : "");
-			tpl_addVar(vars, TPLADD, "ECMDBMODESEL1", (rdr->ecmdb_mode == 1) ? "selected" : "");
-		}
-		else
-		{
-			tpl_printf(vars, TPLADD, "ECMDBMODEVALUE", "%d", rdr->ecmdb_mode);
-		}
+		tpl_addVar(vars, TPLADD, "ECMDBMODESEL0", (rdr->ecmdb_mode == 0) ? "selected" : "");
+		tpl_addVar(vars, TPLADD, "ECMDBMODESEL1", (rdr->ecmdb_mode == 1) ? "selected" : "");
     
 		if (rdr->ecmdb_path) {
 			tpl_addVar(vars, TPLADD, "ECMDBPATH", rdr->ecmdb_path);
@@ -4365,9 +4329,17 @@ static char *send_ncam_user_config_edit(struct templatevars *vars, struct uripar
 	tpl_printf(vars, TPLADD, "FAILBAN", "%d", account->failban);
 
 	if(!apicall)
-		{ return tpl_getTpl(vars, "USEREDIT"); }
+	{
+#ifdef CS_CACHEEX_AIO
+		return tpl_getTpl(vars, "USEREDITAIO");
+#else
+		return tpl_getTpl(vars, "USEREDIT");
+#endif
+	}
 	else
-		{ return tpl_getTpl(vars, "APIUSEREDIT"); }
+	{
+		return tpl_getTpl(vars, "APIUSEREDIT");
+	}
 }
 
 #if defined(CS_CACHEEX_AIO) && defined(CS_CACHEEX) && (defined(MODULE_CCCAM) || defined(MODULE_CAMD35) || defined(MODULE_CAMD35_TCP))
@@ -4476,7 +4448,7 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 #endif
 			tpl_printf(vars, TPLADD, "CLIENTPROTO", "%s (%s-%s)", proto, enc_ver, enc_bld);
 			tpl_printf(vars, TPLADD, "CLIENTPROTOSORT", "%s (%s-%s)", proto, enc_ver, enc_bld);
-			if(cc->multics_mode == 2)
+			if(is_multics)
 			{
 				tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "Multics, revision r%s", mcs_ver);
 			}
@@ -4503,7 +4475,7 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 			if(cfg.http_showpicons)
 			{
 				char picon_name[64];
-				if(cc->multics_mode > 1)
+				if(is_multics)
 				{
 					snprintf(picon_name, sizeof(picon_name) / sizeof(char) - 1, "%s_r_%s", proto, mcs_ver);
 					if(picon_exists(picon_name))
@@ -4564,7 +4536,8 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 #if defined(CS_CACHEEX_AIO) && defined(CS_CACHEEX)
 							if(aio_state)
 							{
-								cc->extended_mode ? xml_encode(vars, cc->remote_ncam) : "",
+								tpl_printf(vars, TPLADD, "CCD", "%s [cx-aio %s]",
+									cc->extended_mode ? xml_encode(vars, cc->remote_ncam) : "",
 									xml_encode(vars, aiover));
 							}
 							else
@@ -4588,8 +4561,10 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 								enc_ncam, webif_encode_value(vars, aiover, apicall), picon_proto, enc_ver, enc_bld);
 						}
 						else
+#endif
 						{
-							enc_ncam, picon_proto, enc_ver, enc_bld);
+							tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "%s missing icon: IC_%s_%s_%s.tpl",
+								enc_ncam, picon_proto, enc_ver, enc_bld);
 						}
 					}
 				}
@@ -4620,7 +4595,7 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 			snprintf(picon_name, sizeof(picon_name), "%s", picon_proto);
 			if(picon_exists(picon_name))
 			{
-				if (!apicall)
+				if(!apicall)
 				{
 					tpl_addVar(vars, TPLADD, "CAMD3A", (char *)picon_proto);
 					if(aio_state)
@@ -4635,12 +4610,11 @@ static void webif_add_client_proto(struct templatevars *vars, struct s_client *c
 				}
 			}
 			else if(cl->cacheex_aio_checked && (cl->account || cl->reader))
-			}
-
+			{
 				if(aio_state)
 					{ tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "missing icon: IC_%s.tpl [cx-aio %s]", picon_proto, webif_encode_value(vars, aiover, apicall)); }
 				else
-					tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "missing icon: IC_%s.tpl", picon_proto);
+					{ tpl_printf(vars, TPLADD, "CLIENTPROTOTITLE", "missing icon: IC_%s.tpl", picon_proto); }
 			}
 		}
 		return;
@@ -4830,6 +4804,7 @@ static char *send_ncam_user_config(struct templatevars *vars, struct uriparams *
 	int32_t casc_users2 = 0;
 	int32_t n_request = 0;
 	int existing_insert = 0;
+	int8_t isactive = 0;
 
 	for(account = cfg.account; (account); account = account->next)
 	{
@@ -4850,6 +4825,7 @@ static char *send_ncam_user_config(struct templatevars *vars, struct uriparams *
 	{
 		//clear for next client
 		total_users++;
+		isactive = 1;
 
 		status = "offline";
 		classname = "offline";
@@ -4881,6 +4857,7 @@ static char *send_ncam_user_config(struct templatevars *vars, struct uriparams *
 			expired = " (expired)";
 			classname = "expired";
 			expired_users++;
+			isactive = 0;
 		}
 		else
 		{
@@ -4895,6 +4872,7 @@ static char *send_ncam_user_config(struct templatevars *vars, struct uriparams *
 			tpl_addVar(vars, TPLADD, "SWITCHTITLE", "Enable");
 			tpl_addVar(vars, TPLADD, "SWITCH", "enable");
 			disabled_users++;
+			isactive = 0;
 		}
 		else
 		{
@@ -7805,32 +7783,54 @@ static char *send_ncam_scanusb(struct templatevars * vars)
 	setActiveMenu(vars, MNU_READERS);
 #if !defined(__CYGWIN__)
 	FILE *fp;
-	char path[1035];
+	char line[100];
+	uint8_t i;
+	char header[11], txt[13], entry[10], bit[8], scan[12], error[120];
 
-	fp = popen("lsusb -v | egrep '^Bus|^ *iSerial|^ *iProduct'", "r");
-	if(!fgets(path, sizeof(path) - 1, fp) || !fp)
+//						key    tool                 package       match   command
+	char *elems[] = {  "USB", "lsusb",             "usbutils",   "Bus ", "lsusb -v | egrep '^Bus|^ *iSerial|^ *iProduct'"
+					, "UDEV", "/dev/serial/by-id", "udev",       "<-",   "find /dev/serial/by-id -type l -exec readlink -fn {} ';' -exec echo ' <- {}' \\;"
+#ifdef CARDREADER_PCSC
+					, "PCSC", "pcsc_scan",         "pcsc-tools", ":",    "pcsc_scan -r"
+#endif
+					};
+
+	for (i = 0; i < (sizeof(elems) / sizeof(elems[0])); i+=5)
 	{
-		tpl_addVar(vars, TPLADD, "USBENTRY", "<b>lsusb:</b> Failed to run or not installed!");
-		tpl_addVar(vars, TPLADD, "USBBIT", tpl_getTpl(vars, "SCANUSBBIT"));
-	}
-	else
-	{
-		do{
-			tpl_addVar(vars, TPLADD, "USBENTRYCLASS", "");
-			const char *enc_line = xml_encode(vars, line);
-			if(strstr(line, elems[i + 3])) //match
-			{
-				tpl_addVar(vars, TPLADD, entry, enc_line);
-				tpl_addVar(vars, TPLADD, "USBENTRYCLASS", "CLASS=\"scanusbsubhead\"");
-			}
-			else
-			{
-				tpl_printf(vars, TPLADD, entry, "&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;%s", enc_line);
-			}
-			tpl_addVar(vars, TPLAPPEND, "USBBIT", tpl_getTpl(vars, "SCANUSBBIT"));
+		snprintf(header, sizeof(header), "%sHEADER", elems[i]); //key
+		snprintf(txt, sizeof(txt), "%s Devices", elems[i]); //key
+		snprintf(entry, sizeof(entry), "%sENTRY", elems[i]); //key
+		snprintf(bit, sizeof(bit), "%sBIT", elems[i]); //key
+		snprintf(scan, sizeof(scan), "SCAN%sBIT", elems[i]); //key
+		snprintf(error, sizeof(error), "<b>%s:</b> Failed to run or %s package not installed!", elems[i + 1], elems[i + 2]); //tool + package
+
+		tpl_addVar(vars, TPLADD, header, txt);
+		fp = popen(elems[i + 4], "r"); //command
+		if(!fp || !fgets(line, sizeof(line) - 1, fp))
+		{
+			if(fp) { pclose(fp); }
+			tpl_addVar(vars, TPLADD, entry, error);
+			tpl_addVar(vars, TPLADD, bit, tpl_getTpl(vars, scan));
 		}
-		while(fgets(line, sizeof(line) - 1, fp) != NULL);
-		pclose(fp);
+		else
+		{
+			do{
+				tpl_addVar(vars, TPLADD, "USBENTRYCLASS", "");
+				const char *enc_line = xml_encode(vars, line);
+				if(strstr(line, elems[i + 3])) //match
+				{
+					tpl_addVar(vars, TPLADD, entry, enc_line);
+					tpl_addVar(vars, TPLADD, "USBENTRYCLASS", "CLASS=\"scanusbsubhead\"");
+				}
+				else
+				{
+					tpl_printf(vars, TPLADD, entry, "&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;%s", enc_line);
+				}
+				tpl_addVar(vars, TPLAPPEND, bit, tpl_getTpl(vars, scan));
+			}
+			while(fgets(line, sizeof(line) - 1, fp) != NULL);
+			pclose(fp);
+		}
 	}
 #else
 	tpl_addMsg(vars, "Function not supported in CYGWIN environment");
