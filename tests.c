@@ -1999,6 +1999,88 @@ static int run_webif_http_tests(void)
 		}
 	}
 
+	/* 5. send_headers() Connection / Keep-Alive header formatting */
+	{
+		extern pthread_key_t getkeepalive;
+		if(pthread_key_create(&getkeepalive, NULL) != 0)
+		{
+			test_failf("pthread_key_create(getkeepalive) failed");
+			failures++;
+		}
+		else
+		{
+			static const struct
+			{
+				bool        set_ptr;
+				int8_t      enabled;
+				int32_t     remaining;
+				const char *expect_conn;
+				const char *expect_ka;
+				const char *label;
+			} ka_cases[] = {
+				{ true,  1, 99, "Connection: Keep-Alive\r\n", "Keep-Alive: timeout=10, max=99\r\n", "keepalive max=99" },
+				{ true,  1, 1,  "Connection: Keep-Alive\r\n", "Keep-Alive: timeout=10, max=1\r\n",  "keepalive max=1" },
+				{ true,  1, 0,  "Connection: Keep-Alive\r\n", "Keep-Alive: timeout=10\r\n",         "keepalive no max" },
+				{ true,  0, 99, "Connection: close\r\n",      NULL,                                 "disabled" },
+				{ false, 0, 0,  "Connection: close\r\n",      NULL,                                 "null tls" },
+			};
+
+			size_t ki;
+			for(ki = 0; ki < ARRAY_SIZE(ka_cases); ++ki)
+			{
+				struct s_keepalive ka = { ka_cases[ki].enabled, ka_cases[ki].remaining };
+				int fds[2];
+				if(pipe(fds) != 0)
+				{
+					test_failf("pipe() failed for \"%s\"", ka_cases[ki].label);
+					failures++;
+					continue;
+				}
+				FILE *wfp = fdopen(fds[1], "w");
+				if(!wfp)
+				{
+					close(fds[0]);
+					close(fds[1]);
+					test_failf("fdopen() failed for \"%s\"", ka_cases[ki].label);
+					failures++;
+					continue;
+				}
+
+				pthread_setspecific(getkeepalive, ka_cases[ki].set_ptr ? &ka : NULL);
+				send_headers(wfp, 200, (char *)"OK", NULL, (char *)"text/plain", 0, 0, NULL, 1);
+				fclose(wfp);
+
+				char hdrbuf[1024];
+				ssize_t nread = read(fds[0], hdrbuf, sizeof(hdrbuf) - 1);
+				close(fds[0]);
+				if(nread < 0) { nread = 0; }
+				hdrbuf[nread] = '\0';
+
+				if(!strstr(hdrbuf, ka_cases[ki].expect_conn))
+				{
+					test_failf("send_headers \"%s\" missing \"%s\"", ka_cases[ki].label, ka_cases[ki].expect_conn);
+					failures++;
+				}
+				if(ka_cases[ki].expect_ka)
+				{
+					if(!strstr(hdrbuf, ka_cases[ki].expect_ka))
+					{
+						test_failf("send_headers \"%s\" missing \"%s\"", ka_cases[ki].label, ka_cases[ki].expect_ka);
+						failures++;
+					}
+				}
+				else if(strstr(hdrbuf, "Keep-Alive:"))
+				{
+					test_failf("send_headers \"%s\" unexpectedly emitted Keep-Alive header", ka_cases[ki].label);
+					failures++;
+				}
+			}
+
+			pthread_setspecific(getkeepalive, NULL);
+			pthread_key_delete(getkeepalive);
+		}
+	}
+
 	return failures;
 }
 #endif /* WEBIF */

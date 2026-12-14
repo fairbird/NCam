@@ -673,8 +673,15 @@ void send_headers(FILE *f, int32_t status, char *title, char *extra, char *mime,
 			webif_buf_appendf(&pos, &rem, "ETag: \"%u\"\r\n", checksum == 0 ? 1 : checksum);
 		}
 	}
-	if(*(int8_t *)pthread_getspecific(getkeepalive))
-		{ webif_buf_appendf(&pos, &rem, "Connection: Keep-Alive\r\n"); }
+	struct s_keepalive *ka = (struct s_keepalive *)pthread_getspecific(getkeepalive);
+	if(ka && ka->enabled)
+	{
+		webif_buf_appendf(&pos, &rem, "Connection: Keep-Alive\r\n");
+		if(ka->remaining > 0)
+			{ webif_buf_appendf(&pos, &rem, "Keep-Alive: timeout=%d, max=%d\r\n", WEBIF_KEEPALIVE_TIMEOUT, ka->remaining); }
+		else
+			{ webif_buf_appendf(&pos, &rem, "Keep-Alive: timeout=%d\r\n", WEBIF_KEEPALIVE_TIMEOUT); }
+	}
 	else
 		{ webif_buf_appendf(&pos, &rem, "Connection: close\r\n"); }
 	webif_buf_appendf(&pos, &rem, "\r\n");

@@ -37,6 +37,17 @@
 #define SHUTDOWNREFRESH 30
 /* The expiry of the certificate; 365 days */
 #define CERT_EXPIRY_TIME (60*60*24*365)
+/* Per-request read timeout (in seconds) covering initial and keep-alive request
+ * receipt (including idle wait between requests); also advertised in Keep-Alive. */
+#define WEBIF_KEEPALIVE_TIMEOUT 10
+/* Maximum number of HTTP requests served per keep-alive connection. */
+#define WEBIF_MAX_KEEPALIVE_REQS 100
+
+struct s_keepalive
+{
+	int8_t enabled;
+	int32_t remaining;
+};
 
 #define TOUCH_SUBDIR "touch/"
 

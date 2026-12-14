@@ -71,7 +71,6 @@ static int8_t httpthread_running = 0;
 static pthread_t httpthread;
 static int32_t sock = -1;
 #define WEBIF_MAX_WORKERS 64
-#define WEBIF_MAX_KEEPALIVE_REQS 100
 #define WEBIF_MAX_AUTH_FAILS_PER_CONN 2
 #define WEBIF_SHUTDOWN_WAIT_MS 15000
 #define WEBIF_DYNDNS_CACHE_SECS 60
@@ -10286,7 +10285,7 @@ static int32_t webif_ssl_accept(SSL *ssl, int32_t fd)
 	int32_t flags = fcntl(fd, F_GETFL, 0), ok = -1;
 	if(flags < 0 || clock_gettime(CLOCK_MONOTONIC, &deadline) != 0
 		|| fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) { return -1; }
-	deadline.tv_sec += 10;
+	deadline.tv_sec += WEBIF_KEEPALIVE_TIMEOUT;
 
 	while(webif_remaining_ms(&deadline) > 0)
 	{
@@ -10563,7 +10562,9 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 	int32_t ok = 0;
 	int32_t ka_requests = 0;
 	int32_t auth_failures = 0;
-	int8_t *keepalive = (int8_t *)pthread_getspecific(getkeepalive);
+	struct s_keepalive *ka_state = (struct s_keepalive *)pthread_getspecific(getkeepalive);
+	if(!ka_state) { return -1; }
+	int8_t *keepalive = &ka_state->enabled;
 	IN_ADDR_T addr = GET_IP();
 
 	do
@@ -10575,6 +10576,7 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 		if(was_keepalive) { fflush(f); }
 #endif
 		*keepalive = 0;
+		ka_state->remaining = 0;
 
 		// at this point we do all checks related origin IP, ranges and dyndns stuff
 		ok = check_valid_origin(addr);
@@ -10793,6 +10795,7 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 			else if(len > 12 && strncasecmp(str1, "Connection: Keep-Alive", 22) == 0 && strcmp(method, "POST") && !exit_oscam && ka_requests < WEBIF_MAX_KEEPALIVE_REQS)
 			{
 				*keepalive = 1;
+				ka_state->remaining = WEBIF_MAX_KEEPALIVE_REQS - ka_requests;
 			}
 		}
 		cs_readunlock(__func__, &http_lock);
@@ -11238,8 +11241,8 @@ static void *serve_process(void *conn)
 	SAFE_SETSPECIFIC(getip, &in);
 	SAFE_SETSPECIFIC(getclient, cl);
 
-	int8_t keepalive = 0;
-	SAFE_SETSPECIFIC(getkeepalive, &keepalive);
+	struct s_keepalive keepalive_state = { 0, 0 };
+	SAFE_SETSPECIFIC(getkeepalive, &keepalive_state);
 
 #ifdef WITH_SSL
 	if(ssl_active)
