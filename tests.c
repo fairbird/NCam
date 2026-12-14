@@ -47,6 +47,9 @@
 #include "module-webif-lib.h"
 #include "module-webif-tpl.h"
 #endif
+#ifdef CW_CYCLE_CHECK
+#include "module-cw-cycle-check.h"
+#endif
 
 /* Feature availability mirroring config.sh's CONFIG_LIB_* rules */
 #if defined(WITH_SSL) || defined(WITH_LIBCRYPTO) || defined(MODULE_CCCAM)
@@ -570,6 +573,159 @@ static int run_b2i_tests(void)
 
 	return failures;
 }
+
+#ifdef CW_CYCLE_CHECK
+extern CS_MUTEX_LOCK cwcycle_lock;
+
+static uint8_t test_checkcwcycle(struct s_client *cl, ECM_REQUEST *er, struct s_reader *rdr,
+								 uint8_t *cw, int8_t rc, uint8_t cycletime_fr, uint8_t next_cw_cycle_fr)
+{
+#ifdef CS_CACHEEX_AIO
+	return checkcwcycle(cl, er, rdr, cw, rc, cycletime_fr, next_cw_cycle_fr, 0);
+#else
+	return checkcwcycle(cl, er, rdr, cw, rc, cycletime_fr, next_cw_cycle_fr);
+#endif
+}
+
+static int run_cwcycle_tests(void)
+{
+	int failures = 0;
+
+	CAIDTAB saved_caidtab = cfg.cwcycle_check_caidtab;
+	int8_t saved_enable = cfg.cwcycle_check_enable;
+	int8_t saved_onbad = cfg.onbadcycle;
+	int8_t saved_dropold = cfg.cwcycle_dropold;
+	int32_t saved_maxlist = cfg.maxcyclelist;
+	int32_t saved_keeptime = cfg.keepcycletime;
+	int8_t saved_sensitive = cfg.cwcycle_sensitive;
+	int8_t saved_usecwcfromce = cfg.cwcycle_usecwcfromce;
+	uint32_t saved_ctimeout = cfg.ctimeout;
+	uint32_t saved_ftimeout = cfg.ftimeout;
+
+	cs_lock_create(__func__, &cwcycle_lock, "cwcycle_lock", 5000);
+
+	char caids[] = "0D98";
+	memset(&cfg.cwcycle_check_caidtab, 0, sizeof(cfg.cwcycle_check_caidtab));
+	chk_caidtab(caids, &cfg.cwcycle_check_caidtab);
+	cfg.cwcycle_check_enable = 1;
+	cfg.onbadcycle = 1;
+	cfg.cwcycle_dropold = 1;
+	cfg.maxcyclelist = 500;
+	cfg.keepcycletime = 15;
+	cfg.cwcycle_sensitive = 4;
+	cfg.ctimeout = CS_CLIENT_TIMEOUT;
+	cfg.ftimeout = CS_CLIENT_TIMEOUT / 2;
+
+	uint8_t cw1[16] = {
+		0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+		0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x12
+	};
+	uint8_t cw2_same_cw0[16] = {
+		0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+		0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98
+	};
+	time_t base_t = time(NULL) - 120;
+
+	/* 1. New entry with cwcycle_usecwcfromce=0 and CacheEX cycle hints -> cwc LEARN, no OK count */
+	{
+		struct s_auth acc;
+		struct s_client cl;
+		ECM_REQUEST er;
+		memset(&acc, 0, sizeof(acc));
+		memset(&cl, 0, sizeof(cl));
+		memset(&er, 0, sizeof(er));
+		snprintf(acc.usr, sizeof(acc.usr), "cwc_test_user");
+		cl.typ = 'c';
+		cl.account = &acc;
+
+		er.caid = 0x0D98;
+		er.prid = 0x000004;
+		er.srvid = 0x1331;
+		er.ecm[0] = 0x80;
+		er.ecmlen = 0x80;
+		er.ecmd5[0] = 0x01;
+		er.tps.time = base_t;
+
+		cfg.cwcycle_usecwcfromce = 0;
+		uint8_t ok = test_checkcwcycle(&cl, &er, NULL, cw1, E_FOUND, 10, 0);
+		if(!ok || strcmp(er.cwc_msg_log, "cwc LEARN") != 0
+			|| cl.cwcycledok != 0 || cl.cwcycledchecked != 0
+			|| acc.cwcycledok != 0 || acc.cwcycledchecked != 0)
+		{
+			test_failf("new entry cwcycle_usecwcfromce=0: ok=%u log='%s' cl=%d/%d acc=%d/%d",
+					   ok, er.cwc_msg_log, cl.cwcycledok, cl.cwcycledchecked,
+					   acc.cwcycledok, acc.cwcycledchecked);
+			failures++;
+		}
+	}
+
+	/* 2. New entry with cwcycle_usecwcfromce=1 and CacheEX cycle hints -> cwc OK(CE), Stage 3 active */
+	{
+		struct s_auth acc;
+		struct s_client cl;
+		ECM_REQUEST er;
+		memset(&acc, 0, sizeof(acc));
+		memset(&cl, 0, sizeof(cl));
+		memset(&er, 0, sizeof(er));
+		snprintf(acc.usr, sizeof(acc.usr), "cwc_test_user");
+		cl.typ = 'c';
+		cl.account = &acc;
+
+		er.caid = 0x0D98;
+		er.prid = 0x000004;
+		er.srvid = 0x1332;
+		er.ecm[0] = 0x80;
+		er.ecmlen = 0x80;
+		er.ecmd5[0] = 0x02;
+		er.tps.time = base_t;
+
+		cfg.cwcycle_usecwcfromce = 1;
+		uint8_t ok = test_checkcwcycle(&cl, &er, NULL, cw1, E_FOUND, 10, 0);
+		if(!ok || strcmp(er.cwc_msg_log, "cwc OK(CE)") != 0
+			|| cl.cwcycledok != 1 || cl.cwcycledchecked != 1
+			|| acc.cwcycledok != 1 || acc.cwcycledchecked != 1)
+		{
+			test_failf("new entry cwcycle_usecwcfromce=1: ok=%u log='%s' cl=%d/%d acc=%d/%d",
+					   ok, er.cwc_msg_log, cl.cwcycledok, cl.cwcycledchecked,
+					   acc.cwcycledok, acc.cwcycledchecked);
+			failures++;
+		}
+
+		/* Subsequent CW matching CW0 (nextcyclecw=0) verifies Stage 3 was activated */
+		er.ecmd5[0] = 0x03;
+		er.tps.time = base_t + 10;
+		er.cwc_msg_log[0] = '\0';
+		cfg.cwcycle_usecwcfromce = 0;
+		ok = test_checkcwcycle(&cl, &er, NULL, cw2_same_cw0, E_FOUND, 0, 2);
+		if(!ok || strcmp(er.cwc_msg_log, "cwc OK") != 0
+			|| cl.cwcycledok != 2 || cl.cwcycledchecked != 2
+			|| acc.cwcycledok != 2 || acc.cwcycledchecked != 2)
+		{
+			test_failf("stage 3 follow-up after CE seed: ok=%u log='%s' cl=%d/%d acc=%d/%d",
+					   ok, er.cwc_msg_log, cl.cwcycledok, cl.cwcycledchecked,
+					   acc.cwcycledok, acc.cwcycledchecked);
+			failures++;
+		}
+	}
+
+	cfg.keepcycletime = 0;
+	cleanupcwcycle();
+	caidtab_clear(&cfg.cwcycle_check_caidtab);
+	cfg.cwcycle_check_caidtab = saved_caidtab;
+	cfg.cwcycle_check_enable = saved_enable;
+	cfg.onbadcycle = saved_onbad;
+	cfg.cwcycle_dropold = saved_dropold;
+	cfg.maxcyclelist = saved_maxlist;
+	cfg.keepcycletime = saved_keeptime;
+	cfg.cwcycle_sensitive = saved_sensitive;
+	cfg.cwcycle_usecwcfromce = saved_usecwcfromce;
+	cfg.ctimeout = saved_ctimeout;
+	cfg.ftimeout = saved_ftimeout;
+	cs_lock_destroy(__func__, &cwcycle_lock);
+
+	return failures;
+}
+#endif /* CW_CYCLE_CHECK */
 
 /* ========================================================================= */
 /*  Concurrency primitives (CS_MUTEX_LOCK rwlock)                            */
@@ -1858,6 +2014,9 @@ int run_all_tests(void)
 	failures += run_suite("config: parsers & formatters",  run_config_parser_tests);
 	failures += run_suite("config: mk_t formatting/leaks", run_mk_t_tests);
 	failures += run_suite("core: b2i conversion",          run_b2i_tests);
+#ifdef CW_CYCLE_CHECK
+	failures += run_suite("core: CW cycle check",          run_cwcycle_tests);
+#endif
 	failures += run_suite("core: CS_MUTEX_LOCK rwlock",    run_rwlock_tests);
 
 	failures += run_suite("crypto: MD5 & MD5-crypt",       run_md5_tests);
