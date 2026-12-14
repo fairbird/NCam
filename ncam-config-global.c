@@ -349,14 +349,14 @@ void cacheex_hitvaluetab_fn(const char *token, char *value, void *setting, FILE 
 
 static void nice_fn(const char *token, char *value, void *setting, FILE *f)
 {
-	int32_t *nice = setting;
+	int32_t *nice_level = setting;
 	if(value)
 	{
 		const char *p = value;
 		while(*p && isspace((unsigned char)*p)) { p++; }
 		if(*p == '\0')
 		{
-			*nice = DEFAULT_NICE;
+			*nice_level = DEFAULT_NICE;
 			return;
 		}
 		char *endptr = NULL;
@@ -369,14 +369,14 @@ static void nice_fn(const char *token, char *value, void *setting, FILE *f)
 					value, token, DEFAULT_NICE, DEFAULT_NICE);
 			cs_log("WARNING: Invalid value '%s' for '%s' (valid: -20..20 or %d for system default), using %d",
 					value, token, DEFAULT_NICE, DEFAULT_NICE);
-			*nice = DEFAULT_NICE;
+			*nice_level = DEFAULT_NICE;
 			return;
 		}
-		*nice = (int32_t)val;
+		*nice_level = (int32_t)val;
 		return;
 	}
-	if(*nice != DEFAULT_NICE || cfg.http_full_cfg)
-		{ fprintf_conf(f, token, "%d\n", *nice); }
+	if(*nice_level != DEFAULT_NICE || cfg.http_full_cfg)
+		{ fprintf_conf(f, token, "%d\n", *nice_level); }
 }
 
 static void netprio_fn(const char *token, char *value, void *setting, FILE *f)
