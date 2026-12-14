@@ -44,6 +44,7 @@
 #define PROTOCOL_T14_DEFAULT_WI         10
 #define PROTOCOL_T14_MAX_SHORT_COMMAND  260
 #define PROTOCOL_T14_MAX_SHORT_RESPONSE 258
+#define PROTOCOL_T14_MAX_FRAME          (8 + PROTOCOL_T14_MAX_SHORT_RESPONSE)
 
 /* Types of APDU's */
 #define APDU_CASE_1 0x0001  /* Nor send neither receive data */
@@ -523,7 +524,7 @@ static int32_t Protocol_T0_ExchangeTPDU(struct s_reader *reader, unsigned char *
 
 int32_t Protocol_T14_ExchangeTPDU(struct s_reader *reader, unsigned char *cmd_raw, uint16_t command_len, unsigned char *rsp, uint16_t *lr)
 {
-	unsigned char buffer[PROTOCOL_T14_MAX_SHORT_RESPONSE];
+	unsigned char buffer[PROTOCOL_T14_MAX_FRAME];
 	int32_t recved;
 	int32_t cmd_case;
 	int32_t timeout;
@@ -532,6 +533,12 @@ int32_t Protocol_T14_ExchangeTPDU(struct s_reader *reader, unsigned char *cmd_ra
 	int32_t i;
 	int32_t cmd_len = (int32_t) command_len;
 	*lr = 0; //in case of error this is returned
+
+	if(cmd_len < 5 || (size_t)cmd_len + 2 > sizeof(buffer))
+	{
+		rdr_log_dbg(reader, D_TRACE, "ERROR: invalid cmd_len = %i in Protocol_T14_ExchangeTPDU", cmd_len);
+		return ERROR;
+	}
 
 	/* Parse APDU */
 	cmd_case = APDU_Cmd_Case(cmd_raw, cmd_len);
@@ -558,6 +565,11 @@ int32_t Protocol_T14_ExchangeTPDU(struct s_reader *reader, unsigned char *cmd_ra
 //	if ((reader->typ == R_SMART) && (reader->smart_type >= 2)) timeout *= 1.1;
 	if(ICC_Async_Receive(reader, 8, buffer, 0, timeout) != OK) { return ERROR; }   //Read one procedure byte
 	recved = (int32_t)buffer[7];
+	if(recved < 0 || (size_t)recved + 10 > sizeof(buffer) || recved + 2 > CTA_RES_LEN)
+	{
+		rdr_log_dbg(reader, D_TRACE, "ERROR: invalid T14 response length = %i in Protocol_T14_ExchangeTPDU", recved);
+		return ERROR;
+	}
 	if(recved)
 	{
 		timeout = ICC_Async_GetTimings(reader, reader->read_timeout);  // we are going to receive: WWT timeout
