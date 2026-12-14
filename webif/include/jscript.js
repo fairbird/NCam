@@ -92,6 +92,45 @@ function cleaninsert(deleteinsert) {
 	}
 }
 
+function isPageHidden() {
+	return typeof document !== 'undefined' && document.hidden === true;
+}
+
+function fadeInSafe($el, duration) {
+	if (!$el || !$el.length) return;
+	$el.stop(true, false);
+	if (isPageHidden()) {
+		$el.show();
+	} else {
+		$el.fadeIn(duration || 'slow');
+	}
+}
+
+function fadeOutAndRemove($el, duration) {
+	if (!$el || !$el.length) return;
+	if (isPageHidden()) {
+		$el.stop(true, false).remove();
+	} else if (!$el.data('removing')) {
+		$el.data('removing', true).stop(true, false).fadeOut(duration || 'slow', function () {
+			$(this).remove();
+		});
+	}
+}
+
+function setTextIfChanged($el, val) {
+	var s = (val == null) ? '' : String(val);
+	if ($el.length && $el.text() !== s) {
+		$el.text(s);
+	}
+}
+
+function setAttrIfChanged($el, name, val) {
+	var s = (val == null) ? '' : String(val);
+	if ($el.length && $el.attr(name) !== s) {
+		$el.attr(name, s);
+	}
+}
+
 var beep = (function () {
 	var contextClass = (window.AudioContext || 
 						window.webkitAudioContext || 
@@ -99,30 +138,108 @@ var beep = (function () {
 						window.oAudioContext || 
 						window.msAudioContext);
 	if (contextClass) {
-		var ctx = new contextClass();
-		return function (duration, freq, vol, finishedCallback) {
+		var ctx = null;
+		// 0 = idle, 1 = resume pending from beep(), 2 = resume pending from user gesture
+		var resumeState = 0;
+
+		function ensureContext() {
+			if (!ctx) {
+				try {
+					ctx = new contextClass();
+				} catch (e) {
+					return null;
+				}
+			}
+			return ctx;
+		}
+
+		function clearResume() {
+			resumeState = 0;
+		}
+
+		function tryResume(audioCtx, fromGesture) {
+			if (!audioCtx || audioCtx.state !== 'suspended' || typeof audioCtx.resume !== 'function') {
+				return;
+			}
+			var targetState = fromGesture ? 2 : 1;
+			if (resumeState >= targetState) {
+				return;
+			}
+			resumeState = targetState;
+			try {
+				var p = audioCtx.resume();
+				if (p && typeof p.then === 'function') {
+					p.then(clearResume, clearResume);
+				} else {
+					clearResume();
+				}
+			} catch (e) {
+				clearResume();
+			}
+		}
+
+		var fn = function (duration, freq, vol, finishedCallback) {
 			duration = +duration;
 
 			if (typeof finishedCallback != "function") {
 				finishedCallback = function () {};
 			}
 
-			var osc = ctx.createOscillator();
-			var gainNode = ctx.createGain();
+			var audioCtx = ensureContext();
+			if (!audioCtx) {
+				finishedCallback();
+				return;
+			}
+
+			if (audioCtx.state && audioCtx.state !== 'running') {
+				if (audioCtx.state === 'suspended') {
+					tryResume(audioCtx, false);
+				}
+				finishedCallback();
+				return;
+			}
+			clearResume();
+
+			var osc = audioCtx.createOscillator();
+			var gainNode = audioCtx.createGain();
 			osc.connect(gainNode);
-			gainNode.connect(ctx.destination);
+			gainNode.connect(audioCtx.destination);
 			gainNode.gain.value = vol;
 			osc.frequency.value = freq; // value in hertz
 			osc.detune.value = 100; // value in cents
+			osc.onended = function () {
+				try { osc.disconnect(); } catch (e) {}
+				try { gainNode.disconnect(); } catch (e) {}
+			};
 			osc.start(0);
 
 			setTimeout(function () {
-				osc.stop(0);
+				try { osc.stop(0); } catch (e) {}
 				finishedCallback();
 			}, duration);
 		};
+
+		fn.unlock = function () {
+			var audioCtx = ensureContext();
+			if (audioCtx && audioCtx.state === 'suspended') {
+				tryResume(audioCtx, true);
+			}
+		};
+
+		fn.isRunning = function () {
+			return !!(ctx && (!ctx.state || ctx.state === 'running'));
+		};
+
+		return fn;
 	} else {
-		return function (duration, freq, vol, finishedCallback) {return;};
+		var noop = function (duration, freq, vol, finishedCallback) {
+			if (typeof finishedCallback == "function") {
+				finishedCallback();
+			}
+		};
+		noop.unlock = function () {};
+		noop.isRunning = function () { return true; };
+		return noop;
 	}
 })();
 
@@ -184,6 +301,8 @@ $(function () {
 	$("#polling").click(function () {
 		if (polling < 1) {
 			polling = 1;
+			clearTimeout(timer_ID);
+			pollPausedByVisibility = false;
 			$(":text[name='pintervall']").val('--');
 			$('#polling').attr('class','pollingdisabled');
 			$('#inc, #dec').attr('disabled','disabled');
@@ -192,8 +311,7 @@ $(function () {
 			$(":text[name='pintervall']").val(pollintervall/1000);
 			$('#polling').attr('class','pollingenabled');
 			$('#inc, #dec').removeAttr('disabled');
-			clearTimeout(timer_ID);
-			timer_ID = setTimeout("waitForMsg()", pollintervall);
+			scheduleNextPoll(pollintervall);
 		}
 		if (!nostorage) {
 			sessionStorage.polling = polling;
@@ -362,10 +480,18 @@ $(function () {
 		}
 	});
 
+	$('#regexdatainput').on('change', 'input[id^="beep"]', function () {
+		if (this.checked) {
+			beep.unlock();
+		}
+	});
+
 	$("#stoplog").click(function () {
 		if ($("#stoplog").val() == 'Stop Log') {
 			$("#stoplog").val('Start Log');
 			stoppoll = 1;
+			clearTimeout(timer_ID);
+			pollPausedByVisibility = false;
 		} else {
 			$("#stoplog").val('Stop Log');
 			stoppoll = 0;
@@ -426,7 +552,7 @@ $(function () {
 			var extra = '&label=' + encodeURIComponent($link.data('reader-name')) + '&action=' + encodeURIComponent($link.data('next-action'));
 			waitForMsg(extra, function () {
 				cleaninsert($link.data('reader-name'));
-				$('#' + $link.data('md5')).fadeOut('slow', function () { $(this).remove(); });
+				fadeOutAndRemove($('#' + $link.data('md5')), 'slow');
 			});
 		}
 	});
@@ -471,7 +597,7 @@ $(function () {
 			var extra = '&user=' + encodeURIComponent($link.data('user-name')) + '&action=' + encodeURIComponent($link.data('next-action'));
 			waitForMsg(extra, function () {
 				cleaninsert($link.data('user-name'));
-				$('#' + $link.data('md5')).fadeOut('slow', function () { $(this).remove(); });
+				fadeOutAndRemove($('#' + $link.data('md5')), 'slow');
 			});
 		}
 	});
@@ -524,17 +650,17 @@ $(function () {
  * General: Update page footer and failbannotifier
  */
 function updateFooter(data) {
-	$("#curtime").text(' ' + data.ncam.curdate + ' | ' + data.ncam.curtime + ' ');
-	$("#runtime").text(' ' + data.ncam.runtime);
-	$("#uptime") .text(' ' + data.ncam.uptime);
+	setTextIfChanged($("#curtime"), ' ' + data.ncam.curdate + ' | ' + data.ncam.curtime + ' ');
+	setTextIfChanged($("#runtime"), ' ' + data.ncam.runtime);
+	setTextIfChanged($("#uptime"), ' ' + data.ncam.uptime);
 
-	if ($("#fbnotifier > span.span_notifier").length) {
+	var $fbSpan = $("#fbnotifier > span.span_notifier");
+	if ($fbSpan.length) {
 		if (data.ncam.failbannotifier > 0) {
-			$("#fbnotifier > span.span_notifier")
-				.text(data.ncam.failbannotifier);
+			setTextIfChanged($fbSpan, data.ncam.failbannotifier);
 		}
 		else {
-			$("#fbnotifier > span.span_notifier").remove();
+			$fbSpan.remove();
 		}
 	}
 	else if (data.ncam.failbannotifier > 0) {
@@ -599,7 +725,7 @@ function updateUserpage(data) {
 						var protoimage = $('<img class="protoicon" src="image?i=IC_' + item.user.protoicon + '" />');
 						protoimage.hide();
 						$(uid + " td.usercol4").html(protoimage);
-						protoimage.fadeIn('slow');
+						fadeInSafe(protoimage, 'slow');
 					}
 				} else {
 					$(uid + " td.usercol4").text(item.user.protocol);
@@ -623,9 +749,9 @@ function updateUserpage(data) {
 						var image = $(uid + " > td.usercol6 > img.usericon");
 						if (image.attr('src') != 'image?i=IC_' + item.user.lca) {
 							// set title of link as tooltip
-							image.hide();
+							image.stop(true, false).hide();
 							image.attr('src', 'image?i=IC_' + item.user.lca);
-							image.fadeIn('slow');
+							fadeInSafe(image, 'slow');
 							image.attr('alt', item.user.lastchanneltitle);
 							image.attr('title', item.user.lastchanneltitle);
 						}
@@ -638,10 +764,10 @@ function updateUserpage(data) {
 						// just to be sure that class of image is set
 						$(uid + " > td.usercol6 > img").attr('class', 'usericon');
 
-						newimage = $('<img class="usericon" src="image?i=IC_' + item.user.lca + '">');
+						var newimage = $('<img class="usericon" src="image?i=IC_' + item.user.lca + '">');
 						newimage.hide();
 						$(uid + " > td.usercol6").append(newimage);
-						newimage.fadeIn('slow');
+						fadeInSafe(newimage, 'slow');
 						newimage.attr('alt', item.user.lastchanneltitle);
 						newimage.attr('title', item.user.lastchanneltitle);
 					}
@@ -732,7 +858,7 @@ function updateUserpage(data) {
 						var protoimage = $('<img class="protoicon" src="image?i=IC_' + item.user.protoicon + '" />');
 						protoimage.hide();
 						$(uid + " td.usercol4").html(protoimage);
-						protoimage.fadeIn('slow');
+						fadeInSafe(protoimage, 'slow');
 					}
 				} else {
 					$(uid + " td.usercol4").text(item.user.protocol);
@@ -754,14 +880,20 @@ function updateUserpage(data) {
 						image = $('<img class="usericon" src="image?i=IC_' + item.user.lca + '" />');
 						image.hide();
 						$(uid + " td.usercol6").prepend(image);
-						image.fadeIn('slow');
+						fadeInSafe(image, 'slow');
 					} else {
 						image = $(uid + " td.usercol6 img.usericon");
-						if (image.attr('src') != ('image?i=IC_' + item.user.lca)) {
-							image.fadeOut('fast', function () {
-								image.attr('src', 'image?i=IC_' + item.user.lca);
-								image.fadeIn('slow');
-							});
+						var targetSrc = 'image?i=IC_' + item.user.lca;
+						if (image.attr('src') != targetSrc && image.data('target-src') != targetSrc) {
+							image.data('target-src', targetSrc).stop(true, false);
+							if (isPageHidden()) {
+								image.attr('src', targetSrc).removeData('target-src').show();
+							} else {
+								image.fadeOut('fast', function () {
+									image.attr('src', targetSrc).removeData('target-src');
+									fadeInSafe(image, 'slow');
+								});
+							}
 							image.attr('alt', item.user.lcb);
 							image.attr('title', item.user.lastchanneltitle);
 						}
@@ -801,9 +933,8 @@ function updateUserpage(data) {
 						.text('')
 						.attr('title', '');
 					var protoimage = $(uid + " td.usercol4 img.protoicon");
-					if (image) {
-						protoimage.fadeOut('slow');
-						protoimage.remove();
+					if (protoimage.length) {
+						protoimage.stop(true, false).remove();
 					}
 				}
 
@@ -814,9 +945,8 @@ function updateUserpage(data) {
 						.data('sort-value', '');
 
 					var image = $(uid + " td.usercol6 img.usericon");
-					if (image) {
-						image.fadeOut('slow');
-						image.remove();
+					if (image.length) {
+						image.stop(true, false).remove();
 					}
 				}
 				if (!is_nopoll('usercol7')) {
@@ -883,17 +1013,43 @@ function updateReaderpage(data) {
 		if (!is_nopoll('readercol9')) {
 			$(uid + " td.readercol9").text(item.stats.emmwritten);
 		}
-		if (!is_nopoll('readercol19')) {
-			$(uid + " > td.readercol19").html(item.status + "<BR>" + item.ip);
+		if (!is_nopoll('readercol20')) {
+			var $rcol20 = $(uid + " td.readercol20");
+			var r20Html = item.status + "<BR>" + item.ip;
+			if ($rcol20.data('r20-sig') !== r20Html) {
+				$rcol20.html(r20Html).data('r20-sig', r20Html);
+			}
 		}
 		if (!is_nopoll('readercol10')) {
-			$(uid + " td.readercol10").text(item.stats.emmskipped);
+			setTextIfChanged($(uid + " td.readercol10"), item.stats.emmskipped);
 		}
 		if (!is_nopoll('readercol11')) {
-			$(uid + " td.readercol11").text(item.stats.emmblocked);
+			setTextIfChanged($(uid + " td.readercol11"), item.stats.emmblocked);
 		}
 		if (!is_nopoll('readercol12')) {
-			$(uid + " td.readercol12").text(item.stats.lbweight);
+			setTextIfChanged($(uid + " td.readercol12"), item.stats.lbweight);
+		}
+		if (!is_nopoll('readercol2')) {
+			var $rcol2 = $(uid + " td.readercol2");
+			if (data.ncam.piconenabled == "1" && item.protoicon) {
+				var rProtoSrc = 'image?i=IC_' + item.protoicon;
+				var rProtoTitle = 'Protocol ' + item.protocol + ' ' + item.prototitle;
+				var $rProtoImg = $rcol2.children('img.protoicon');
+				if (!$rProtoImg.length || $rProtoImg.attr('src') !== rProtoSrc) {
+					$rcol2.empty().append($('<img>', {
+						'class': 'protoicon',
+						'title': rProtoTitle,
+						'alt': 'IC_' + item.protoicon,
+						'src': rProtoSrc
+					}));
+				} else {
+					setAttrIfChanged($rProtoImg, 'title', rProtoTitle);
+				}
+			} else {
+				setTextIfChanged($rcol2, item.protocol);
+			}
+
+			$rcol2.data('sort-value', item.protosort);
 		}
 
 		if (typeof custompoll == 'function') {
@@ -1010,49 +1166,61 @@ function updateLogpage(data) {
 			$("#livelogdata").append('<li>Log is disabled</li>\n');
 		}
 
+		var frag = document.createDocumentFragment();
+		var appendedVisible = false;
+
 		$.each(data.ncam.lines, function (i, item) {
 			var decodedLine = Base64.decode(item.line);
 			if (isWhitelisted(decodedLine)) {
 				var newcolor = getLogColor(decodedLine);
 				var newline = $('<li>').addClass(decodeFormComponent(item.usr)).html(decodedLine);
-			var hiddenline = 0;
-			if (newcolor) {
-				if (newcolor.hidden != '1') {
-					if (newcolor.color && newcolor.color != '') {
-						newline.css('background-color', newcolor.color);
-					}
-					if (newcolor.fcolor && newcolor.fcolor != '') {
-						newline.css('color', newcolor.fcolor);
-					}
-					$("#livelogdata").append(newline);
-					if (newcolor.beep == 1) {
-						beep(50, 1000, 0.2);
+				if (newcolor) {
+					if (newcolor.hidden != '1') {
+						if (newcolor.color && newcolor.color != '') {
+							newline.css('background-color', newcolor.color);
+						}
+						if (newcolor.fcolor && newcolor.fcolor != '') {
+							newline.css('color', newcolor.fcolor);
+						}
+						frag.appendChild(newline[0]);
+							appendedVisible = true;
+						if (newcolor.beep == 1) {
+							beep(50, 1000, 0.2);
+						}
 					}
 				} else {
-					hiddenline = 1;
+					frag.appendChild(newline[0]);
+						appendedVisible = true;
 				}
-			} else {
-				$("#livelogdata").append(newline);
 			}
+			parameters = "?lastid=" + item.id;
+		});
 
-			if (!hiddenline) {
-				if ($("#livelog:hover").length) {
-					$('#livelog').stop(true);
-				} else {
-					$("#livelog").scrollTop($("#livelog").prop("scrollHeight"));
-				}
+		if (appendedVisible) {
+			var livelogData = document.getElementById("livelogdata");
+			if (livelogData) {
+				livelogData.appendChild(frag);
 			}
 		}
-		parameters = "?lastid=" + item.id;
-	});
 
-	var len = $("#livelogdata li").length;
-	if (len > maxloglines) {
-		$("#livelogdata li").slice(0, len - maxloglines).remove();
-	}
+		var len = $("#livelogdata li").length;
+		if (len > maxloglines) {
+			$("#livelogdata li").slice(0, len - maxloglines).remove();
+		}
 
-	// update footer
-	updateFooter(data);
+		if (appendedVisible) {
+			if (isPageHidden()) {
+				livelogScrollPending = true;
+			} else if ($("#livelog:hover").length) {
+				$('#livelog').stop(true);
+			} else {
+				$("#livelog").scrollTop($("#livelog").prop("scrollHeight"));
+				livelogScrollPending = false;
+			}
+		}
+
+		// update footer
+		updateFooter(data);
 	} finally {
 		lockpoll = 0;
 	}
@@ -1088,7 +1256,7 @@ function addremoveSubheadline(remove, data, container, subheadline, type) {
 
 	if (remove == 1 && $("#" + subheadline).length) {
 		$("#" + subheadline)
-			.fadeOut('slow')
+			.stop(true, false)
 			.remove();
 		$(".status tbody:empty").hide();
 	}
@@ -1113,7 +1281,7 @@ function addremoveSubheadline(remove, data, container, subheadline, type) {
 		var headline = $(strheadline);
 		headline.hide();
 		$(container).append(headline);
-		headline.fadeIn('slow');
+		fadeInSafe(headline, 'slow');
 	}
 }
 
@@ -1207,7 +1375,7 @@ function updateSysinfo(data) {
 	$("#mem_cur_used").text(data.ncam.sysinfo.mem_cur_used);
 	$("#mem_cur_buff").text(data.ncam.sysinfo.mem_cur_buff);
 	$("#mem_cur_cached").text(data.ncam.sysinfo.mem_cur_cached);
-	$("#mem_cur_freem").attr('title', 'max Free: ' + data.ncam.sysinfo.mem_cur_freem + ' \n(incl. Buffer & Cached)');
+	setAttrIfChanged($("#mem_cur_freem"), 'title', 'max Free: ' + data.ncam.sysinfo.mem_cur_freem + ' \n(incl. Buffer & Cached)');
 	$("#mem_cur_totalsw").text(data.ncam.sysinfo.mem_cur_totalsw);
 	$("#mem_cur_freesw").text(data.ncam.sysinfo.mem_cur_freesw);
 	$("#mem_cur_usedsw").text(data.ncam.sysinfo.mem_cur_usedsw);
@@ -1232,18 +1400,20 @@ function updateSysinfo(data) {
  */
 function updateStatuspage(data) {
 
-	var updatedclients = "";
+	var updatedclients = {};
+	var showOnlineIdle = ($("#onlineidle").text() != 'Login*');
 	// update status lines
 	$.each(data.ncam.status.client, function (i, item) {
 		var newrow;
 
 		//add ID's for type c and m to list of existing elements. We need this to delete all not longer existing
-		updatedclients += item.thid + ",";
+		updatedclients[item.thid] = true;
 
 		var uid = "#" + item.thid;
-		poll_excluded = ($(uid).attr('nopoll') != undefined) ? $(uid).attr('nopoll') : '';
+		var $row = $(uid);
+		poll_excluded = ($row.attr('nopoll') != undefined) ? $row.attr('nopoll') : '';
 
-		if (!$(uid).length && 'rpcxm'.indexOf(item.type) > (-1)) {
+		if (!$row.length && 'rpcxm'.indexOf(item.type) > (-1)) {
 			//build new row
 			var rowcontent = '<TR ID="' + item.thid + '"><TD CLASS="statuscol0"/><TD CLASS="statuscol1"/><TD CLASS="statuscol4"/>';
 			rowcontent += '<TD CLASS="statuscol5"/><TD CLASS="statuscol7"/><TD CLASS="statuscol8"/><TD CLASS="statuscol9"/>';
@@ -1368,27 +1538,37 @@ function updateStatuspage(data) {
 			}
 		}
 
-		$(uid).attr('class', item.type).data('ecmhistory', item.request.ecmhistory).removeAttr('style');
+		$row = newrow || $(uid);
+		if ($row.data('removing')) {
+			$row.stop(true, false).removeData('removing').removeAttr('style');
+		} else if (!newrow && $row.attr('style')) {
+			$row.removeAttr('style');
+		}
+		setAttrIfChanged($row, 'class', item.type);
+		$row.data('ecmhistory', item.request.ecmhistory);
 
 		// fix for anonymous newcamd-clients
-		if ($(uid + " > td.statuscol4").text().match('anonymous')) {
+		var $cell4 = $row.children("td.statuscol4");
+		if ($cell4.text().match('anonymous')) {
 			if (!is_nopoll('statuscol9')) {
+				var $anonCell9 = $row.children("td.statuscol9");
 				if (data.ncam.piconenabled == "1" && item.protoicon) {
-					$(uid + " > td.statuscol9").empty().append($('<img>', {
+					$anonCell9.empty().append($('<img>', {
 						'class': 'protoicon',
 						'title': 'Protocol ' + item.protocol + ' ' + item.protocolext,
 						'alt': 'IC_' + item.protoicon,
 						'src': 'image?i=IC_' + item.protoicon
 					}));
 				} else {
-					$(uid + " > td.statuscol9").attr('title', item.protocolext).text(item.protocol);
+					setAttrIfChanged($anonCell9, 'title', item.protocolext);
+					setTextIfChanged($anonCell9, item.protocol);
 				}
 			}
 
 			if (!is_nopoll('statuscol4')) {
 				var anonName = decodeFormComponent(item.name_enc);
 				if (data.ncam.piconenabled == "1" && !item.upicmissing) {
-					$(uid + " > td.statuscol4").empty().append(
+					$cell4.empty().append(
 						$('<a>', {
 							href: 'user_edit.html?user=' + item.name_enc
 						}).append($('<img>', {
@@ -1398,7 +1578,7 @@ function updateStatuspage(data) {
 						}))
 					);
 				} else {
-					$(uid + " > td.statuscol4").empty().append(
+					$cell4.empty().append(
 						$('<a>', {
 							href: 'user_edit.html?user=' + item.name_enc,
 							title: 'Edit User: ' + anonName + item.desc + item.upicmissing
@@ -1409,214 +1589,237 @@ function updateStatuspage(data) {
 		}
 
 		if (!is_nopoll('statuscol5')) {
-			if (item.au === '0') {
-				$(uid + " > td.statuscol5").text('OFF').attr('class', 'statuscol5 statuscol5OFF');
-			} else {
-				var auLabel = (item.au === '-1') ? 'ON' : 'ACTIVE';
-				var auClass = (item.au === '-1') ? 'statuscol5 statuscol5ON' : 'statuscol5 statuscol5ACTIVE';
-				var $auSpan = $('<span>');
-				var auLines = (item.aufmt || '').split(/\r?\n|<br\s*\/?>/i);
-				for (var ai = 0; ai < auLines.length; ai++) {
-					if (auLines[ai] === '' && ai === auLines.length - 1 && auLines.length > 1) {
-						continue;
+			var $cell5 = $row.children("td.statuscol5");
+			var auSig = item.au + '|' + (item.aufmt || '');
+			if ($cell5.data('au-sig') !== auSig) {
+				if (item.au === '0') {
+					setTextIfChanged($cell5, 'OFF');
+					setAttrIfChanged($cell5, 'class', 'statuscol5 statuscol5OFF');
+				} else {
+					var auLabel = (item.au === '-1') ? 'ON' : 'ACTIVE';
+					var auClass = (item.au === '-1') ? 'statuscol5 statuscol5ON' : 'statuscol5 statuscol5ACTIVE';
+					var $auSpan = $('<span>');
+					var auLines = (item.aufmt || '').split(/\r?\n|<br\s*\/?>/i);
+					for (var ai = 0; ai < auLines.length; ai++) {
+						if (auLines[ai] === '' && ai === auLines.length - 1 && auLines.length > 1) {
+							continue;
+						}
+						if (ai > 0) {
+							$auSpan.append($('<br>'));
+						}
+						$auSpan.append(document.createTextNode(auLines[ai]));
 					}
-					if (ai > 0) {
-						$auSpan.append($('<br>'));
-					}
-					$auSpan.append(document.createTextNode(auLines[ai]));
+					$cell5.empty().append(
+						$('<a class="tooltip" href="#">').text(auLabel).append($auSpan)
+					);
+					setAttrIfChanged($cell5, 'class', auClass);
 				}
-				$(uid + " > td.statuscol5").empty().append(
-					$('<a class="tooltip" href="#">').text(auLabel).append($auSpan)
-				).attr('class', auClass);
+				$cell5.data('au-sig', auSig);
 			}
 		}
 
 		if (!is_nopoll('statuscol4')) {
 			var titleEnc = (item.type == 'c' || item.type == 'm') ? item.name_enc : item.rname_enc;
-			$(uid + " > td.statuscol4").attr('title', decodeFormComponent(titleEnc) + (item.desc ? '\n' + item.desc.replace('&#13;', '') : ''));
+			setAttrIfChanged($cell4, 'title', decodeFormComponent(titleEnc) + (item.desc ? '\n' + item.desc.replace('&#13;', '') : ''));
 		}
 		if (!is_nopoll('statuscol7')) {
-			$(uid + " > td.statuscol7").text(item.connection.ip);
+			setTextIfChanged($row.children("td.statuscol7"), item.connection.ip);
 		}
 		if (!is_nopoll('statuscol8')) {
-			$(uid + " > td.statuscol8").text(item.connection.port);
+			setTextIfChanged($row.children("td.statuscol8"), item.connection.port);
 		}
 		if (!is_nopoll('statuscol9')) {
-			$(uid + " > td.statuscol9").attr('title', item.protocolext);
+			setAttrIfChanged($row.children("td.statuscol9"), 'title', item.protocolext);
 		}
 		if (!is_nopoll('statuscol12')) {
-			$(uid + " > td.statuscol12").text(item.request.srvid + ':' + item.request.caid + '@' + item.request.provid);
+			setTextIfChanged($row.children("td.statuscol12"), item.request.srvid + ':' + item.request.caid + '@' + item.request.provid);
 		}
 
-		if (!is_nopoll('statuscol13')) {
-			var newimage;
+			if (!is_nopoll('statuscol13')) {
+				var $cell13 = $row.children("td.statuscol13");
+				var chSig = (data.ncam.piconenabled || '') + '|' + (data.ncam.srvidfile || '') + '|' + (item.request.srvid || '') + '|' + (item.request.picon || '') + '|' + (item.request.chname || '') + '|' + (item.request.chprovider || '');
+				if ($cell13.data('ch-sig') !== chSig) {
+					var newimage;
 
-			if (data.ncam.piconenabled == '1' && item.request.srvid != '0000' && item.request.picon) {
+					if (data.ncam.piconenabled == '1' && item.request.srvid != '0000' && item.request.picon) {
 
-				// if we already have a picon within link
-				if ($(uid + " > td.statuscol13 > a > img.statususericon").length) {
-					// we compare the picon name and switch if different
-					var image = $(uid + " > td.statuscol13 > a > img.statususericon");
-					if (image.attr('src') != 'image?i=IC_' + item.request.picon) {
-						// set title of link as tooltip
-						$(uid + " > td.statuscol13 > a").attr('title', item.request.chname + item.request.chprovider);
-						image.hide();
-						image.attr('src', 'image?i=IC_' + item.request.picon);
-						image.fadeIn('slow');
+					// if we already have a picon within link
+					var image = $cell13.find("> a > img.statususericon");
+						if (image.length) {
+							// we compare the picon name and switch if different
+							if (image.attr('src') != 'image?i=IC_' + item.request.picon) {
+								// set title of link as tooltip
+								$cell13.children("a").attr('title', item.request.chname + item.request.chprovider);
+								image.stop(true, false).hide();
+								image.attr('src', 'image?i=IC_' + item.request.picon);
+								fadeInSafe(image, 'slow');
+							}
+						} else {
+							// we have no image so we have to create one
+
+							// if we have picon clear text
+							$cell13.text('');
+
+							// if we have no link we create one
+							if (!$cell13.children("a").length) {
+								$cell13.append($('<a>', {
+									href: 'files.html?file=' + data.ncam.srvidfile
+								}));
+							}
+							// set title of link as tooltip
+							$cell13.children("a").attr('title', item.request.chname + item.request.chprovider);
+
+							// just to be sure that class of image is set
+							$cell13.find("> a > img").attr('class', 'statususericon');
+
+							newimage = $('<img>', {
+								'class': 'statususericon',
+								src: 'image?i=IC_' + item.request.picon
+							});
+
+							newimage.hide();
+							$cell13.children("a").append(newimage);
+							fadeInSafe(newimage, 'slow');
 					}
+
 				} else {
-					// we have no image so we have to create one
-
-					// if we have picon clear text
-					$(uid + " > td.statuscol13").text('');
-
-					// if we have no link we create one
-					if (!$(uid + " > td.statuscol13 > a").length) {
-						$(uid + " > td.statuscol13").append($('<a>', {
-							href: 'files.html?file=' + data.ncam.srvidfile
-						}));
+						// picon is not delivered in JSON - we set the text of column
+						if (item.request.chname && item.request.srvid != '0000') {
+							var chText = (item.request.chname || '') + (item.request.chprovider || '');
+							var chLink = $('<a>', {
+								href: 'files.html?file=' + data.ncam.srvidfile,
+								title: chText
+							}).text(chText);
+							$cell13.empty().append(chLink);
+						} else {
+							$cell13.empty();
+						}
 					}
-					// set title of link as tooltip
-					$(uid + " > td.statuscol13 > a").attr('title', item.request.chname + item.request.chprovider);
-
-					// just to be sure that class of image is set
-					newimage = $('<img>', {
-						'class': 'statususericon',
-						src: 'image?i=IC_' + item.request.picon
-					});
-
-					newimage = $('<img class="statususericon" src="image?i=IC_' + item.request.picon + '">');
-					newimage.hide();
-					$(uid + " > td.statuscol13 > a").append(newimage);
-					newimage.fadeIn('slow');
-				}
-
-			} else {
-				// picon is not delivered in JSON - we set the text of column
-				if (item.request.chname && item.request.srvid != '0000') {
-					var chLink = $('<a>', {
-						href: 'files.html?file=' + data.ncam.srvidfile,
-						title: (item.request.chname || '') + (item.request.chprovider || '')
-					}).text((item.request.chname || '') + (item.request.chprovider || ''));
-					$(uid + " > td.statuscol13").empty().append(chLink);
-				} else {
-					$(uid + " > td.statuscol13").empty();
+					$cell13.data('ch-sig', chSig);
 				}
 			}
-		}
 
-		if (!is_nopoll('statuscol14')) {
-			if ('hms'.indexOf(item.type) > (-1)) {
-				$(uid + " > td.statuscol14").text('');
-			} else {
-				var value = item.type == 'c' ? (item.request.answered ? item.request.answered + ' (' + item.request.msvalue + ' ms)' : '') : item.request.lbvalue;
-				if (data.ncam.lbdefined) {
-					var label = item.rname_enc.replace('+%28cache%29', '');
-					var name = item.type == 'c' ? item.request.answered.replace(' (cache)', '') : decodeFormComponent(label);
-					if (!$(uid + " > td.statuscol14 > a").length) {
-						$(uid + " > td.statuscol14")
-							.empty()
-							.append($('<a>', {
-								href: 'readerstats.html?label=' + label + '&show=0',
-								title: 'Show statistics for: ' + name
-							}));
+			if (!is_nopoll('statuscol14')) {
+				var $cell14 = $row.children("td.statuscol14");
+				if ('hms'.indexOf(item.type) > (-1)) {
+					setTextIfChanged($cell14, '');
+				} else {
+					var value = item.type == 'c' ? (item.request.answered ? item.request.answered + ' (' + item.request.msvalue + ' ms)' : '') : item.request.lbvalue;
+					if (data.ncam.lbdefined) {
+						var label = item.rname_enc.replace('+%28cache%29', '');
+						var name = item.type == 'c' ? item.request.answered.replace(' (cache)', '') : decodeFormComponent(label);
+						var $a14 = $cell14.children("a");
+						var href14 = 'readerstats.html?label=' + label + '&show=0';
+						var title14 = 'Show statistics for: ' + name;
+						if (!$a14.length) {
+							$a14 = $('<a>', {
+								href: href14,
+								title: title14
+							});
+							$cell14.empty().append($a14);
+						} else {
+							setAttrIfChanged($a14, 'href', href14);
+							setAttrIfChanged($a14, 'title', title14);
+						}
+						setTextIfChanged($a14, value);
 					} else {
-						$(uid + " > td.statuscol14 > a")
-							.attr('href','readerstats.html?label=' + label + '&show=0')
-							.attr('title','Show statistics for: ' + name);
+						setTextIfChanged($cell14, value);
 					}
-					$(uid + " > td.statuscol14 > a").text(value);
+				}
+			}
+
+			if (!is_nopoll('statuscol15')) {
+				var $cell15 = $row.children("td.statuscol15");
+				var col15Html, col15Title;
+				if (showOnlineIdle) {
+					col15Html = item.times.online.toHHMMSS() + '<br>' + item.times.idle.toHHMMSS();
+					col15Title = 'Login: ' + item.times.loginfmt;
 				} else {
-					$(uid + " > td.statuscol14").text(value);
+					var loginParts = item.times.loginfmt.split(/\s+/);
+					col15Html = loginParts.length > 1 ? loginParts[0] + '<br>' + loginParts[1] : item.times.loginfmt;
+					col15Title = 'Online: ' + item.times.online.toHHMMSS() + '\nIDLE: ' + item.times.idle.toHHMMSS();
 				}
-			}
-		}
-
-		if (!is_nopoll('statuscol15')) {
-			if ($("#onlineidle").text() != 'Login*') {
-				$(uid + " > td.statuscol15")
-					.html(item.times.online.toHHMMSS() + '<br>' + item.times.idle.toHHMMSS())
-					.attr('title', 'Login: ' + item.times.loginfmt);
-			} else {
-				var loginParts = item.times.loginfmt.split(/\s+/);
-				$(uid + " > td.statuscol15")
-					.html(loginParts.length > 1 ? loginParts[0] + '<br>' + loginParts[1] : item.times.loginfmt)
-					.attr('title', 'Online: ' + item.times.online.toHHMMSS() + '\nIDLE: ' + item.times.idle.toHHMMSS());
-			}
-		}
-
-		if (!is_nopoll('statuscol16')) {
-			var $cell16 = $(uid + " > td.statuscol16");
-			var gboxExistingLink = null;
-			if (item.type == 'p' && item.protocol.indexOf('gbox') > -1) {
-				var $existingAnchor = $cell16.children('a').first();
-				if ($existingAnchor.length) {
-					gboxExistingLink = $existingAnchor.clone();
+				if ($cell15.data('t-sig') !== col15Html) {
+					$cell15.html(col15Html).data('t-sig', col15Html);
 				}
+				setAttrIfChanged($cell15, 'title', col15Title);
 			}
 
-			$cell16.empty().append(document.createTextNode(item.connection.status));
+			if (!is_nopoll('statuscol16')) {
+				var $cell16 = $row.children("td.statuscol16");
+				var s16Sig = item.type + '|' + item.connection.status + '|' + item.protocol + '|' + item.rname_enc + '|' + JSON.stringify(item.connection.entitlements || []);
+				if ($cell16.data('s16-sig') !== s16Sig) {
+				var gboxExistingLink = null;
+				if (item.type == 'p' && item.protocol.indexOf('gbox') > -1) {
+					var $existingAnchor = $cell16.children('a').first();
+					if ($existingAnchor.length) {
+						gboxExistingLink = $existingAnchor.clone();
+					}
+				}
 
-			switch (item.type) {
-			case 'r':
-				// entitlement for native cards
-				var activeentitlements = item.connection.entitlements.length;
-				$cell16.append($('<br>'));
-				if (activeentitlements > 0) {
-					var $rSpan = $('<span>');
-					$.each(item.connection.entitlements, function (idx, obj) {
-						if (idx > 0) $rSpan.append($('<br>'), $('<br>'));
-						$rSpan.append(document.createTextNode(obj.caid + ':' + obj.provid), $('<br>'), document.createTextNode(obj.exp));
-					});
-					$cell16.append(
-						$('<a>', {
-							href: 'entitlements.html?label=' + item.rname_enc + '&hideexpired=1',
-							'class': 'tooltip'
-						}).text('(' + activeentitlements + ' entitlement' + ((activeentitlements != 1) ? 's)' : ')')).append($rSpan)
-					);
-				} else {
-					$cell16.append(
-						$('<a>', {
-							href: 'entitlements.html?label=' + item.rname_enc + '&hideexpired=1',
-							'class': 'tooltip1'
-						}).text('(no entitlements)').append($('<span>').text('No active entitlements found'))
-					);
-				}
-				break;
+				$cell16.empty().append(document.createTextNode(item.connection.status));
 
-			case 'p':
-				if (item.connection.entitlements.length > 0 && item.protocol.indexOf('cccam') > -1) {
-					// cccam
-					var entobj = item.connection.entitlements[0];
-					var $pSpan = $('<span>')
-						.append(document.createTextNode('card_count=' + entobj.cccount), $('<br>'))
-						.append(document.createTextNode('hop1=' + entobj.ccchop1), $('<br>'))
-						.append(document.createTextNode('hop2=' + entobj.ccchop2), $('<br>'))
-						.append(document.createTextNode('hopx=' + entobj.ccchopx), $('<br>'))
-						.append(document.createTextNode('currenthops=' + entobj.ccccurr), $('<br>'), $('<br>'))
-						.append(document.createTextNode('reshare0=' + entobj.cccres0), $('<br>'))
-						.append(document.createTextNode('reshare1=' + entobj.cccres1), $('<br>'))
-						.append(document.createTextNode('reshare2=' + entobj.cccres2), $('<br>'))
-						.append(document.createTextNode('resharex=' + entobj.cccresx));
-					$cell16.append(
-						$('<br>'),
-						$('<a>', {
-							href: 'entitlements.html?label=' + item.rname_enc,
-							'class': 'tooltip' + entobj.cccreshare
-						}).text('(' + entobj.locals + ' of ' + entobj.cccount + ' card' + (entobj.cccount > 1 ? 's' : '') + ')').append($pSpan)
-					);
+				switch (item.type) {
+				case 'r':
+					// entitlement for native cards
+					var activeentitlements = item.connection.entitlements.length;
+					$cell16.append($('<br>'));
+					if (activeentitlements > 0) {
+						var $rSpan = $('<span>');
+						$.each(item.connection.entitlements, function (idx, obj) {
+							if (idx > 0) $rSpan.append($('<br>'), $('<br>'));
+							$rSpan.append(document.createTextNode(obj.caid + ':' + obj.provid), $('<br>'), document.createTextNode(obj.exp));
+						});
+						$cell16.append(
+							$('<a>', {
+								href: 'entitlements.html?label=' + item.rname_enc + '&hideexpired=1',
+								'class': 'tooltip'
+							}).text('(' + activeentitlements + ' entitlement' + ((activeentitlements != 1) ? 's)' : ')')).append($rSpan)
+						);
+					} else {
+						$cell16.append(
+							$('<a>', {
+								href: 'entitlements.html?label=' + item.rname_enc + '&hideexpired=1',
+								'class': 'tooltip1'
+							}).text('(no entitlements)').append($('<span>').text('No active entitlements found'))
+						);
+					}
+					break;
+
+				case 'p':
+					if (item.connection.entitlements.length > 0 && item.protocol.indexOf('cccam') > -1) {
+						// cccam
+						var entobj = item.connection.entitlements[0];
+						var $pSpan = $('<span>')
+							.append(document.createTextNode('card_count=' + entobj.cccount), $('<br>'))
+							.append(document.createTextNode('hop1=' + entobj.ccchop1), $('<br>'))
+							.append(document.createTextNode('hop2=' + entobj.ccchop2), $('<br>'))
+							.append(document.createTextNode('hopx=' + entobj.ccchopx), $('<br>'))
+							.append(document.createTextNode('currenthops=' + entobj.ccccurr), $('<br>'), $('<br>'))
+							.append(document.createTextNode('reshare0=' + entobj.cccres0), $('<br>'))
+							.append(document.createTextNode('reshare1=' + entobj.cccres1), $('<br>'))
+							.append(document.createTextNode('reshare2=' + entobj.cccres2), $('<br>'))
+							.append(document.createTextNode('resharex=' + entobj.cccresx));
+						$cell16.append(
+							$('<br>'),
+							$('<a>', {
+								href: 'entitlements.html?label=' + item.rname_enc,
+								'class': 'tooltip' + entobj.cccreshare
+							}).text('(' + entobj.locals + ' of ' + entobj.cccount + ' card' + (entobj.cccount > 1 ? 's' : '') + ')').append($pSpan)
+						);
+					}
+					if (gboxExistingLink) {
+						$cell16.append($('<br>'), gboxExistingLink);
+					}
+					break;
 				}
-				if (gboxExistingLink) {
-					$cell16.append($('<br>'), gboxExistingLink);
-				}
-				break;
+				setAttrIfChanged($cell16, 'class', 'statuscol16 statuscol16' + item.connection.status);
+				$cell16.data('s16-sig', s16Sig);
 			}
-
-			$cell16.attr('class', 'statuscol16 statuscol16' + item.connection.status);
 		}
 
 		if (newrow) {
-			newrow.fadeIn("slow");
+			fadeInSafe(newrow, "slow");
 		}
 
 		if (typeof custompoll == 'function') {
@@ -1627,8 +1830,9 @@ function updateStatuspage(data) {
 
 	//remove non existing elements
 	$("tr.c, tr.m, tr.r, tr.p, tr.h, tr.x").each(function () {
-		if (updatedclients.indexOf($(this).attr('id')) == -1) {
-			$(this).fadeOut('slow', function () { $(this).remove(); });
+		var rowId = $(this).attr('id');
+		if (!updatedclients[rowId]) {
+			fadeOutAndRemove($(this), 'slow');
 		}
 	});
 
@@ -1768,12 +1972,15 @@ function updatePage(data) {
 }
 
 function setPollerr(error) {
+	var $err = $("#pollerr");
 	if (error) {
-		if (!$("#pollerr").length) {
+		if (!$err.length) {
 			$("body").append('<div id="pollerr" style="position:fixed;top:5px;left:5px;z-index:9999;background-color:red;color:yellow;padding:2px 6px;">POLLERR</div>');
+		} else if ($err.data('removing')) {
+			$err.stop(true, false).removeData('removing').show();
 		}
-	} else if ($("#pollerr").length) {
-		$("#pollerr").fadeOut('slow', function () { $(this).remove(); });
+	} else if ($err.length) {
+		fadeOutAndRemove($err, 'slow');
 	}
 }
 
@@ -1782,42 +1989,123 @@ function setPollerr(error) {
  */
 var lockpoll = 0;
 var timer_ID;
+var pollXhr = null;
+var pollXhrIsAction = false;
+var pollPausedByVisibility = false;
+var livelogScrollPending = false;
+
+function canAutoPoll() {
+	if (typeof page === 'undefined' || typeof pollrefresh === 'undefined') return false;
+	if (typeof stoppoll !== 'undefined' && stoppoll) return false;
+	if (page === 'livelog') return true;
+	return !!(parseInt(pollrefresh, 10) > 0 && !(typeof polling !== 'undefined' && polling));
+}
+
+function shouldPausePollingWhenHidden() {
+	if (!isPageHidden()) return false;
+	if (typeof page !== 'undefined' && page === 'livelog') {
+		return false;
+	}
+	return true;
+}
+
+function scheduleNextPoll(delay) {
+	clearTimeout(timer_ID);
+	if (!canAutoPoll()) {
+		pollPausedByVisibility = false;
+		return;
+	}
+	if (shouldPausePollingWhenHidden()) {
+		pollPausedByVisibility = true;
+		return;
+	}
+	pollPausedByVisibility = false;
+	timer_ID = setTimeout(waitForMsg, delay);
+}
 
 function waitForMsg(extraParams, onActionSuccess) {
 
 	if (typeof pollrefresh == 'undefined') return;
 
 	var isExplicitAction = (typeof extraParams === 'string' && extraParams.length > 0);
-	if (lockpoll > 0 && !isExplicitAction) {
-		/* assumed that previous poll is not finnished yet we not
-		call new data and just set the next intervall */
-		clearTimeout(timer_ID);
-		timer_ID = setTimeout(waitForMsg, pollintervall);
-		return;
+	if (!isExplicitAction) {
+		if (!canAutoPoll()) {
+			clearTimeout(timer_ID);
+			pollPausedByVisibility = false;
+			return;
+		}
+		if (shouldPausePollingWhenHidden()) {
+			clearTimeout(timer_ID);
+			pollPausedByVisibility = true;
+			return;
+		}
+		if (lockpoll > 0) {
+			/* assumed that previous poll is not finnished yet we not
+			call new data and just set the next intervall */
+			scheduleNextPoll(pollintervall);
+			return;
+		}
+		if (pollXhr && pollXhr.readyState !== 4) {
+			return;
+		}
+	} else if (pollXhr && pollXhr.readyState !== 4 && !pollXhrIsAction) {
+		pollXhr.abort();
+		pollXhr = null;
 	}
 
-	$.ajax({
+	clearTimeout(timer_ID);
+	pollPausedByVisibility = false;
+
+	var xhr = $.ajax({
 		type: "GET",
 		url: jsonurl + parameters + (isExplicitAction ? extraParams : ''),
 		dataType: "JSON",
 		async: true,
 		cache: false,
+		timeout: 30000,
 		success: function (data) {
 			setPollerr(0);
 			if (typeof onActionSuccess === 'function') {
 				onActionSuccess(data);
 			}
-			if ((!pollrefresh || polling ) && page != 'livelog') return;
+			if (!canAutoPoll()) return;
 			updatePage(data);
-			if (!stoppoll) {
-				clearTimeout(timer_ID);
-				timer_ID = setTimeout(waitForMsg, pollintervall);
-			}
+			scheduleNextPoll(pollintervall);
 		},
 		error: function (XMLHttpRequest, textStatus, errorThrown) {
-			clearTimeout(timer_ID);
-			timer_ID = setTimeout(waitForMsg, 15000);
+			if (textStatus === 'abort') return;
+			scheduleNextPoll(15000);
 			setPollerr(1);
+		},
+		complete: function () {
+			if (pollXhr === xhr) {
+				pollXhr = null;
+				pollXhrIsAction = false;
+			}
+		}
+	});
+	pollXhr = xhr;
+	pollXhrIsAction = isExplicitAction;
+}
+
+if (typeof document !== 'undefined' && document.addEventListener) {
+	document.addEventListener('visibilitychange', function () {
+		if (!isPageHidden() && typeof page !== 'undefined' && page === 'livelog' && livelogScrollPending) {
+			livelogScrollPending = false;
+			if (!$("#livelog:hover").length) {
+				$("#livelog").scrollTop($("#livelog").prop("scrollHeight"));
+			}
+		}
+		if (shouldPausePollingWhenHidden()) {
+			if (canAutoPoll()) {
+				clearTimeout(timer_ID);
+				pollPausedByVisibility = true;
+			}
+		} else if (!isPageHidden() && pollPausedByVisibility) {
+			pollPausedByVisibility = false;
+			if (canAutoPoll()) {
+				waitForMsg();
+			}
 		}
 	});
 }
@@ -1828,10 +2116,11 @@ function waitForMsg(extraParams, onActionSuccess) {
 function setPollrefresh() {
 	// Set pollintervall, if pollrefresh set to 0 disable polling
 	if (pollrefresh) {
-		pollintervall = parseInt(pollrefresh) * 1000;
+		pollintervall = parseInt(pollrefresh, 10) * 1000;
 		if (pollintervall > 99000) pollintervall == 99000;
 		if (!nostorage) {
-			if (sessionStorage.pollintervall) pollintervall = sessionStorage.pollintervall;
+			var savedInterval = parseInt(sessionStorage.pollintervall, 10);
+			if (savedInterval >= 1000 && savedInterval <= 99000) pollintervall = savedInterval;
 			else sessionStorage.pollintervall = pollintervall;
 			if (sessionStorage.polling == 1) polling = 1;
 		}
@@ -1916,6 +2205,11 @@ $(document).ready(function () {
 					$('#beep' + i).prop('checked', localStorage['beep' + i] == '1' ? true : false);
 				}
 			}
+			$(document).on('click.livelogbeep keydown.livelogbeep', function () {
+				if (!beep.isRunning() && $('#regexdatainput input[id^="beep"]:checked').length > 0) {
+					beep.unlock();
+				}
+			});
 			waitForMsg();
 
 			break;
