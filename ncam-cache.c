@@ -413,6 +413,9 @@ struct ecm_request_t *check_cache(ECM_REQUEST *er, struct s_client *cl)
 		{
 			ecm->rc = E_FOUND;
 			ecm->rcEx = 0;
+			ecm->caid = cw->caid;
+			ecm->prid = cw->prid;
+			ecm->srvid = cw->srvid;
 			memcpy(ecm->cw, cw->cw, 16);
 			ecm->grp = cw->grp;
 			ecm->selected_reader = cw->selected_reader;

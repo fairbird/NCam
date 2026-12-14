@@ -65,6 +65,8 @@ typedef struct cache_hit_t {
 	struct timeb	max_hitcache_time;
 	group_t		grp;
 	group_t		grp_last_max_hitcache_time;
+	uint8_t		any_grp;
+	uint8_t		any_grp_last;
 #ifdef CS_CACHEEX_AIO
 	int32_t			waittime_block;
 	struct timeb	waittime_block_since;
@@ -129,7 +131,9 @@ static int32_t cacheex_check_hitcache(ECM_REQUEST *er, struct s_client *cl)
 		if(
 			gone <= (cfg.max_hitcache_time*1000)
 			&&
-			(!grp || !result->grp || (grp & result->grp))
+			(result->any_grp || result->grp)
+			&&
+			(!grp || result->any_grp || (grp & result->grp))
 #ifdef CS_CACHEEX_AIO
 			&&
 			!is_blocked
@@ -144,11 +148,13 @@ static int32_t cacheex_check_hitcache(ECM_REQUEST *er, struct s_client *cl)
 	return 0;
 }
 
-static void cacheex_add_hitcache(struct s_client *cl, ECM_REQUEST *er)
+static void cacheex_add_hitcache(group_t src_grp, bool is_csp, ECM_REQUEST *er)
 {
 	if (!cfg.max_hitcache_time) // we don't want check/save hitcache
 		return;
 	if (!cfg.cacheex_wait_timetab.cevnum)
+		return;
+	if (!src_grp && !is_csp)
 		return;
 	uint32_t cacheex_wait_time = get_cacheex_wait_time(er,NULL);
 	if (!cacheex_wait_time)
@@ -183,10 +189,15 @@ static void cacheex_add_hitcache(struct s_client *cl, ECM_REQUEST *er)
 
 	if(result)
 	{
-		if(cl)
+		if(src_grp)
 		{
-			result->grp |= cl->grp;
-			result->grp_last_max_hitcache_time |= cl->grp;
+			result->grp |= src_grp;
+			result->grp_last_max_hitcache_time |= src_grp;
+		}
+		if(is_csp)
+		{
+			result->any_grp = 1;
+			result->any_grp_last = 1;
 		}
 		cs_ftime(&result->time); //always update time;
 	}
@@ -224,8 +235,34 @@ void cacheex_reset_hitcache_block(ECM_REQUEST *er)
 }
 #endif
 
-static void cacheex_del_hitcache(struct s_client *cl, ECM_REQUEST *er)
+static bool cacheex_snapshot_src(struct s_client *cl, group_t *grp_out, bool *is_csp_out, struct s_reader **mode2_rdr_out)
 {
+	bool valid = false;
+	*grp_out = 0;
+	*is_csp_out = false;
+	if(mode2_rdr_out)
+		{ *mode2_rdr_out = NULL; }
+	if(!cl)
+		{ return false; }
+
+	cs_readlock(__func__, &clientlist_lock);
+	if(is_valid_client(cl) && !cl->kill)
+	{
+		*grp_out = cl->grp;
+		*is_csp_out = (get_module(cl)->num == R_CSP);
+		if(mode2_rdr_out && cl->reader && cl->reader->cacheex.mode == 2)
+			{ *mode2_rdr_out = cl->reader; }
+		valid = true;
+	}
+	cs_readunlock(__func__, &clientlist_lock);
+	return valid;
+}
+
+static void cacheex_del_hitcache(group_t del_grp, bool del_any_grp, ECM_REQUEST *er)
+{
+	if(!er || (!del_grp && !del_any_grp))
+		{ return; }
+
 	HIT_KEY search;
 	CACHE_HIT *result;
 
@@ -234,19 +271,37 @@ static void cacheex_del_hitcache(struct s_client *cl, ECM_REQUEST *er)
 	search.prid = er->prid;
 	search.srvid = er->srvid;
 
-	if(cl && cl->grp)
+	SAFE_RWLOCK_WRLOCK(&hitcache_lock);
+	result = find_hash_table(&ht_hitcache, &search, sizeof(HIT_KEY), &cacheex_compare_hitkey);
+	if(result)
+	{
+		if(del_grp)
 		{
-			result = find_hash_table(&ht_hitcache, &search, sizeof(HIT_KEY), &cacheex_compare_hitkey);
-			while(result)
-			{
-				result->grp &= ~cl->grp;
-				result->grp_last_max_hitcache_time &= ~cl->grp;
-				result = find_hash_table(&ht_hitcache, &search, sizeof(HIT_KEY), &cacheex_compare_hitkey);
-			}
+			result->grp &= ~del_grp;
+			result->grp_last_max_hitcache_time &= ~del_grp;
+		}
+		if(del_any_grp)
+		{
+			result->any_grp = 0;
+			result->any_grp_last = 0;
+
 		}
 
-	SAFE_RWLOCK_WRLOCK(&hitcache_lock);
-	search_remove_elem_hash_table(&ht_hitcache, &search, sizeof(HIT_KEY), &cacheex_compare_hitkey);
+		bool remove_entry = (!result->grp && !result->any_grp);
+#ifdef CS_CACHEEX_AIO
+		if(remove_entry && cfg.waittime_block_start && cfg.waittime_block_time > 0 && result->waittime_block > 0)
+		{
+			remove_entry = false;
+		}
+#endif
+
+		if(remove_entry)
+		{
+			remove_elem_list(&ll_hitcache, &result->ll_node);
+			remove_elem_hash_table(&ht_hitcache, &result->ht_node);
+			NULLFREE(result);
+		}
+	}
 	SAFE_RWLOCK_UNLOCK(&hitcache_lock);
 }
 
@@ -294,7 +349,20 @@ void cacheex_cleanup_hitcache(bool force)
 		else if(gone_max_hitcache_time >= clean_grp){
 			cachehit->grp = cachehit->grp_last_max_hitcache_time;
 			cachehit->grp_last_max_hitcache_time = 0;
+			cachehit->any_grp = cachehit->any_grp_last;
+			cachehit->any_grp_last = 0;
 			cs_ftime(&cachehit->max_hitcache_time);
+#ifdef CS_CACHEEX_AIO
+			bool keep_for_block = (cfg.waittime_block_start && cfg.waittime_block_time > 0 && cachehit->waittime_block > 0);
+#else
+			bool keep_for_block = false;
+#endif
+			if(!cachehit->grp && !cachehit->any_grp && !keep_for_block)
+			{
+				remove_elem_list(&ll_hitcache, &cachehit->ll_node);
+				remove_elem_hash_table(&ht_hitcache, &cachehit->ht_node);
+				NULLFREE(cachehit);
+			}
 		}
 		i = i_next;
 	}
@@ -351,9 +419,7 @@ static void *chkcache_process(void)
 	struct ecm_request_t *er, *ecm;
 	uint8_t add_hitcache_er;
 	struct s_reader *cl_rdr;
-	struct s_reader *rdr;
 	struct s_ecm_answer *ea;
-	struct s_client *cex_src = NULL;
 	struct s_write_from_cache *wfc = NULL;
 
 	while(cacheex_running)
@@ -379,22 +445,21 @@ static void *chkcache_process(void)
 					if((er->cacheex_wait_time && !er->cacheex_wait_time_expired) || !er->cacheex_wait_time)
 					{
 						// add_hitcache already called, but we check if we have to call it for these (er) caid|prid|srvid
-						if(ecm->prid!=er->prid || ecm->srvid!=er->srvid)
+						if(ecm->caid != er->caid || ecm->prid != er->prid || ecm->srvid != er->srvid)
 						{
-							// here we should be sure cex client has not been freed!
-							cex_src = ecm->cacheex_src && is_valid_client(ecm->cacheex_src) && !ecm->cacheex_src->kill ? ecm->cacheex_src : NULL;
+							group_t src_grp = 0;
+							bool src_is_csp = false;
+							cl_rdr = NULL;
 
-							if(cex_src) // add_hitcache only if client is really active
+							if(cacheex_snapshot_src(ecm->cacheex_src, &src_grp, &src_is_csp, &cl_rdr))
 							{
 								add_hitcache_er = 1;
-								cl_rdr = cex_src->reader;
 
-								if(cl_rdr && cl_rdr->cacheex.mode == 2)
+								if(cl_rdr)
 								{
 									for(ea = er->matching_rdr; ea; ea = ea->next)
 									{
-										rdr = ea->reader;
-										if(cl_rdr == rdr && ((ea->status & REQUEST_ANSWERED) == REQUEST_ANSWERED))
+										if(cl_rdr == ea->reader && ((ea->status & REQUEST_ANSWERED) == REQUEST_ANSWERED))
 										{
 											cs_log_dbg(D_CACHEEX | D_CSP | D_LB,"{client %s, caid %04X, prid %06X, srvid %04X} [CACHEEX] skip ADD self request!",
 														(check_client(er->client) ? er->client->account->usr : "-"), er->caid, er->prid, er->srvid);
@@ -404,11 +469,11 @@ static void *chkcache_process(void)
 									}
 								}
 
-								// USE cacheex client (to get correct group) and ecm
+								// USE snapshotted source group/CSP flag and ecm
 								// from requesting client (to get correct caid|prid|srvid)!!!
 								if(add_hitcache_er)
 								{
-									cacheex_add_hitcache(cex_src, er);
+									cacheex_add_hitcache(src_grp, src_is_csp, er);
 								}
 							}
 						}
@@ -417,8 +482,13 @@ static void *chkcache_process(void)
 					else
 					{
 						// add_hitcache already called, but we have to remove it because cacheex not coming before wait_time
-						if(ecm->prid == er->prid && ecm->srvid == er->srvid)
-							{ cacheex_del_hitcache(er->client, ecm); }
+						if(ecm->caid == er->caid && ecm->prid == er->prid && ecm->srvid == er->srvid)
+						{
+							group_t src_grp = 0;
+							bool src_is_csp = false;
+							if(cacheex_snapshot_src(ecm->cacheex_src, &src_grp, &src_is_csp, NULL))
+								{ cacheex_del_hitcache(src_grp, src_is_csp, ecm); }
+						}
 					}
 				}
 				// END check for add_hitcache
@@ -1037,7 +1107,7 @@ static int32_t cacheex_add_to_cache_int(struct s_client *cl, ECM_REQUEST *er, in
 #endif
 	}
 
-	cacheex_add_hitcache(cl, er); // we have to call it before add_cache, because in chk_process we could remove it!
+	cacheex_add_hitcache(cl ? cl->grp : 0, (csp != 0 || (cl && get_module(cl)->num == R_CSP)), er); // we have to call it before add_cache, because in chk_process we could remove it!
 	add_cache(er);
 #ifdef CS_CACHEEX_AIO
 	cacheex_add_stats(cl, er->caid, er->srvid, er->prid, 1, er->localgenerated);
