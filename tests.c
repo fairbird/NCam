@@ -575,6 +575,88 @@ static int run_b2i_tests(void)
 	return failures;
 }
 
+static int run_random_bytes_tests(void)
+{
+	int failures = 0;
+	static const uint32_t test_lens[] = { 1, 7, 8, 16, 32, 64, 255, 256, 257, 600 };
+	uint8_t fill_a5[32];
+	uint8_t a[32], b[32];
+	size_t idx;
+
+	memset(fill_a5, 0xA5, sizeof(fill_a5));
+
+	/* NULL / zero-length boundary guards */
+	get_random_bytes(NULL, 0);
+	get_random_bytes(NULL, 16);
+	if(get_secure_random_bytes(NULL, 0) || get_secure_random_bytes(NULL, 16))
+	{
+		test_failf("get_secure_random_bytes(NULL, ...) unexpectedly succeeded");
+		failures++;
+	}
+	memset(a, 0xA5, sizeof(a));
+	get_random_bytes(a, 0);
+	if(!get_secure_random_bytes(a, 0) || memcmp(a, fill_a5, sizeof(a)) != 0)
+	{
+		test_failf("zero-length random call failed or modified buffer");
+		failures++;
+	}
+
+	/* Works before and after get_random_bytes_init() */
+	memset(a, 0xA5, sizeof(a));
+	memset(b, 0xA5, sizeof(b));
+	if(!get_secure_random_bytes(a, sizeof(a)))
+	{
+		test_failf("get_secure_random_bytes failed before init");
+		failures++;
+	}
+	get_random_bytes_init();
+	get_random_bytes(b, sizeof(b));
+	if(memcmp(a, fill_a5, sizeof(a)) == 0 || memcmp(b, fill_a5, sizeof(b)) == 0)
+	{
+		test_failf("random output left buffer unchanged");
+		failures++;
+	}
+	if(memcmp(a, b, sizeof(a)) == 0)
+	{
+		test_failf("consecutive 32-byte random outputs were identical");
+		failures++;
+	}
+
+	/* Sentinel bounds across chunk boundaries (including > 256 bytes) */
+	for(idx = 0; idx < ARRAY_SIZE(test_lens); idx++)
+	{
+		uint32_t len = test_lens[idx];
+		uint8_t guarded[1 + 600 + 1];
+		memset(guarded, 0xA5, sizeof(guarded));
+		if(!get_secure_random_bytes(guarded + 1, len))
+		{
+			test_failf("get_secure_random_bytes(len=%u) failed", len);
+			failures++;
+			continue;
+		}
+		if(guarded[0] != 0xA5 || guarded[1 + len] != 0xA5)
+		{
+			test_failf("get_secure_random_bytes(len=%u) overwrote sentinel byte", len);
+			failures++;
+		}
+		if(len >= 32 && (memcmp(guarded + 1, fill_a5, 32) == 0
+			|| memcmp(guarded + 1 + len - 32, fill_a5, 32) == 0))
+		{
+			test_failf("get_secure_random_bytes(len=%u) left head or tail unchanged", len);
+			failures++;
+		}
+		memset(guarded, 0x5A, sizeof(guarded));
+		get_random_bytes(guarded + 1, len);
+		if(guarded[0] != 0x5A || guarded[1 + len] != 0x5A)
+		{
+			test_failf("get_random_bytes(len=%u) overwrote sentinel byte", len);
+			failures++;
+		}
+	}
+
+	return failures;
+}
+
 #ifdef CW_CYCLE_CHECK
 extern CS_MUTEX_LOCK cwcycle_lock;
 
@@ -1769,8 +1851,7 @@ static int run_webif_auth_tests(void)
 		memset(nonce_out, 0, sizeof(nonce_out));
 		memset(&addr, 0, sizeof(addr));
 
-		calculate_nonce(NULL, nonce_out, bad_opaque);
-		if(cs_strlen(nonce_out) != MD5_DIGEST_LENGTH * 2)
+		if(!calculate_nonce(NULL, nonce_out, bad_opaque) || cs_strlen(nonce_out) != MD5_DIGEST_LENGTH * 2)
 			{ test_failf("calculate_nonce failed for high-bit opaque"); failures++; }
 
 		webif_build_digest_hdr(authhdr, sizeof(authhdr), cfg.http_user, cfg.http_pwd,
@@ -1783,7 +1864,7 @@ static int run_webif_auth_tests(void)
 		{
 			if(!isxdigit((unsigned char)out_opaque[i])) { opaque_hex_ok = false; }
 		}
-		if(rc == 0 || !opaque_hex_ok)
+		if(rc <= 0 || !opaque_hex_ok)
 			{ test_failf("check_auth high-bit opaque rc=%d hex_ok=%d", rc, opaque_hex_ok); failures++; }
 	}
 
@@ -1797,8 +1878,14 @@ static int run_webif_auth_tests(void)
 
 		char valid_opaque[(MD5_DIGEST_LENGTH * 2) + 1];
 		char valid_nonce[(MD5_DIGEST_LENGTH * 2) + 1];
-		calculate_opaque(addr1, valid_opaque);
-		calculate_nonce(NULL, valid_nonce, valid_opaque);
+		memset(valid_opaque, 0, sizeof(valid_opaque));
+		memset(valid_nonce, 0, sizeof(valid_nonce));
+		if(!calculate_opaque(addr1, valid_opaque) || !calculate_nonce(NULL, valid_nonce, valid_opaque))
+		{
+			test_failf("calculate_opaque/calculate_nonce failed");
+			failures++;
+			goto cleanup;
+		}
 
 		struct digest_case
 		{
@@ -1839,12 +1926,12 @@ static int run_webif_auth_tests(void)
 			char cap_opaque[(MD5_DIGEST_LENGTH * 2) + 1];
 			char cap_nonce[(MD5_DIGEST_LENGTH * 2) + 1];
 			snprintf(cap_opaque, sizeof(cap_opaque), "000000000000000000000000%08x", k);
-			calculate_nonce(NULL, cap_nonce, cap_opaque);
-			if(cs_strlen(cap_nonce) != MD5_DIGEST_LENGTH * 2)
+			if(!calculate_nonce(NULL, cap_nonce, cap_opaque) || cs_strlen(cap_nonce) != MD5_DIGEST_LENGTH * 2)
 				{ test_failf("bucket cap nonce generation failed at k=%d", k); failures++; break; }
 		}
 	}
 
+cleanup:
 	cfg.http_user = orig_user;
 	cfg.http_pwd = orig_pwd;
 	return failures;
@@ -2217,6 +2304,7 @@ int run_all_tests(void)
 	failures += run_suite("config: parsers & formatters",  run_config_parser_tests);
 	failures += run_suite("config: mk_t formatting/leaks", run_mk_t_tests);
 	failures += run_suite("core: b2i conversion",          run_b2i_tests);
+	failures += run_suite("core: CSPRNG get_random_bytes", run_random_bytes_tests);
 #ifdef CW_CYCLE_CHECK
 	failures += run_suite("core: CW cycle check",          run_cwcycle_tests);
 #endif

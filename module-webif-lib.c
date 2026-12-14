@@ -123,52 +123,35 @@ static time_t webif_monotonic_sec(void)
 	return t > 0 ? t : 1;
 }
 
-static void webif_random_bytes(uint8_t *buf, size_t len)
-{
-	if(!buf || len == 0) { return; }
-#ifdef WITH_SSL
-	if(RAND_bytes(buf, (int)len) == 1)
-		{ return; }
-#endif
-	int fd = open("/dev/urandom", O_RDONLY);
-	if(fd >= 0)
-	{
-		size_t got = 0;
-		while(got < len)
-		{
-			ssize_t n = read(fd, buf + got, len - got);
-			if(n < 0)
-			{
-				if(errno == EINTR) { continue; }
-				break;
-			}
-			if(n == 0) { break; }
-			got += (size_t)n;
-		}
-		close(fd);
-		if(got == len) { return; }
-	}
-	get_random_bytes(buf, (uint32_t)len);
-}
-
-/* Generates byte_len random bytes encoded as 2*byte_len hex characters + NUL. */
-void webif_random_hex(char *dst, size_t byte_len)
+/* Generates byte_len cryptographic random bytes encoded as 2*byte_len hex characters + NUL. */
+bool webif_random_hex(char *dst, size_t byte_len)
 {
 	uint8_t raw[32];
-	if(!dst) { return; }
-	if(byte_len > sizeof(raw)) { byte_len = sizeof(raw); }
-	webif_random_bytes(raw, byte_len);
+	if(!dst || byte_len == 0 || byte_len > sizeof(raw))
+		{ return false; }
+	if(!get_secure_random_bytes(raw, (uint32_t)byte_len))
+	{
+		dst[0] = '\0';
+		return false;
+	
+	}
 	char_to_hex(raw, (int32_t)byte_len, (uint8_t *)dst);
+	return true;
 }
 
 /* Calculates a new opaque value. Please note that opaque needs to be at least (MD5_DIGEST_LENGTH * 2) + 1 large. */
-void calculate_opaque(IN_ADDR_T addr, char *opaque)
+bool calculate_opaque(IN_ADDR_T addr, char *opaque)
 {
 	char noncetmp[128], randhex[33];
 	uint8_t md5tmp[MD5_DIGEST_LENGTH];
-	webif_random_hex(randhex, 16);
+	if(!webif_random_hex(randhex, 16))
+	{
+		opaque[0] = '\0';
+		return false;
+	}
 	snprintf(noncetmp, sizeof(noncetmp), "%" PRId64 ":%s:%s", (int64_t)webif_monotonic_sec(), cs_inet_ntoa(addr), randhex);
 	char_to_hex(MD5((uint8_t *)noncetmp, cs_strlen(noncetmp), md5tmp), MD5_DIGEST_LENGTH, (uint8_t *)opaque);
+	return true;
 }
 
 void init_noncelocks(void)
@@ -294,12 +277,13 @@ static bool digest_uri_matches(const char *digest_uri, const char *req_uri)
 	return false;
 }
 
-static bool calculate_nonce_ex(const char *nonce, char *result, char *opaque, const IN_ADDR_T *addr, uint32_t nc, bool validate_nc)
+/* Returns 1 if nonce matched, 0 if a fresh/existing-opaque nonce was placed in result, or -1 on CSPRNG failure. */
+static int32_t calculate_nonce_ex(const char *nonce, char *result, char *opaque, const IN_ADDR_T *addr, uint32_t nc, bool validate_nc)
 {
 	struct s_nonce *noncelist, *prev, *foundnonce = NULL, *foundopaque = NULL, *foundexpired = NULL;
 	int32_t bucket = (unsigned char)opaque[0] % AUTHNONCEHASHBUCKETS;
 	time_t now = webif_monotonic_sec();
-	bool matched = false;
+	int32_t rc = 0;
 	uint32_t count = 0;
 	IN_ADDR_T peer_addr;
 	memset(&peer_addr, 0, sizeof(peer_addr));
@@ -344,7 +328,7 @@ static bool calculate_nonce_ex(const char *nonce, char *result, char *opaque, co
 			}
 			memcpy(result, noncelist->nonce, (MD5_DIGEST_LENGTH * 2) + 1);
 			foundnonce = noncelist;
-			matched = true;
+			rc = 1;
 			break;
 		}
 		else if(!noncelist->firstuse && !memcmp(noncelist->opaque, opaque, (MD5_DIGEST_LENGTH * 2) + 1))
@@ -358,29 +342,36 @@ static bool calculate_nonce_ex(const char *nonce, char *result, char *opaque, co
 	{
 		char noncetmp[128], randhex[33];
 		uint8_t md5tmp[MD5_DIGEST_LENGTH];
-		webif_random_hex(randhex, 16);
-		snprintf(noncetmp, sizeof(noncetmp), "%" PRId64 ":%s:%s", (int64_t)now, randhex, noncekey);
-		char_to_hex(MD5((uint8_t *)noncetmp, cs_strlen(noncetmp), md5tmp), MD5_DIGEST_LENGTH, (uint8_t *)result);
-		if(cs_malloc(&noncelist, sizeof(struct s_nonce)))
+		if(!webif_random_hex(randhex, 16))
 		{
-			noncelist->expirationdate = now + AUTHNONCEEXPIRATION;
-			memcpy(noncelist->nonce, result, (MD5_DIGEST_LENGTH * 2) + 1);
-			memcpy(noncelist->opaque, opaque, (MD5_DIGEST_LENGTH * 2) + 1);
-			noncelist->next = nonce_first[bucket];
-			nonce_first[bucket] = noncelist;
+			result[0] = '\0';
+			rc = -1;
 		}
-		/* Enforce bucket cap after prepending if the loop terminated early */
-		uint32_t seen = 0;
-		for(noncelist = nonce_first[bucket], prev = NULL; noncelist; prev = noncelist, noncelist = noncelist->next, ++seen)
+		else
 		{
-			if(seen >= AUTHNONCEMAXPERBUCKET)
+			snprintf(noncetmp, sizeof(noncetmp), "%" PRId64 ":%s:%s", (int64_t)now, randhex, noncekey);
+			char_to_hex(MD5((uint8_t *)noncetmp, cs_strlen(noncetmp), md5tmp), MD5_DIGEST_LENGTH, (uint8_t *)result);
+			if(cs_malloc(&noncelist, sizeof(struct s_nonce)))
 			{
-				if(prev) { prev->next = NULL; }
-				struct s_nonce *tail = noncelist;
-				while(tail->next) { tail = tail->next; }
-				tail->next = foundexpired;
-				foundexpired = noncelist;
-				break;
+				noncelist->expirationdate = now + AUTHNONCEEXPIRATION;
+				memcpy(noncelist->nonce, result, (MD5_DIGEST_LENGTH * 2) + 1);
+				memcpy(noncelist->opaque, opaque, (MD5_DIGEST_LENGTH * 2) + 1);
+				noncelist->next = nonce_first[bucket];
+				nonce_first[bucket] = noncelist;
+			}
+			/* Enforce bucket cap after prepending if the loop terminated early */
+			uint32_t seen = 0;
+			for(noncelist = nonce_first[bucket], prev = NULL; noncelist; prev = noncelist, noncelist = noncelist->next, ++seen)
+			{
+				if(seen >= AUTHNONCEMAXPERBUCKET)
+				{
+					if(prev) { prev->next = NULL; }
+					struct s_nonce *tail = noncelist;
+					while(tail->next) { tail = tail->next; }
+					tail->next = foundexpired;
+					foundexpired = noncelist;
+					break;
+				}
 			}
 		}
 	}
@@ -391,13 +382,13 @@ static bool calculate_nonce_ex(const char *nonce, char *result, char *opaque, co
 		foundexpired = foundexpired->next;
 		NULLFREE(prev);
 	}
-	return matched;
+	return rc;
 }
 
 /* Calculates the currently valid nonce value and copies it to result. Please note that nonce (may be NULL), opaque and result needs to be at least (MD5_DIGEST_LENGTH * 2) + 1 large. */
-void calculate_nonce(char *nonce, char *result, char *opaque)
+bool calculate_nonce(char *nonce, char *result, char *opaque)
 {
-	calculate_nonce_ex(nonce, result, opaque, NULL, 0, false);
+	return calculate_nonce_ex(nonce, result, opaque, NULL, 0, false) >= 0;
 }
 
 static void md5_update_str(MD5_CTX *ctx, const char *s)
@@ -406,7 +397,7 @@ static void md5_update_str(MD5_CTX *ctx, const char *s)
 		{ MD5_Update(ctx, (const unsigned char *)s, (unsigned int)cs_strlen(s)); }
 }
 
-/* Checks if authentication is correct. Returns -1 if not correct, 1 if correct and 2 if nonce isn't valid anymore.
+/* Checks if authentication is correct. Returns 0 if not correct, 1 if correct, 2 if nonce isn't valid anymore, and -1 on internal error (e.g. CSPRNG failure).
    Note that authstring will be modified. */
 int32_t check_auth(char *authstring, char *method, char *path, IN_ADDR_T addr, char *expectednonce, char *opaque)
 {
@@ -508,14 +499,28 @@ int32_t check_auth(char *authstring, char *method, char *path, IN_ADDR_T addr, c
 		{
 			uint32_t nc_val = 0;
 			bool nc_ok = parse_auth_nc(authnc, &nc_val);
-			if(!is_hex_string(opaque, MD5_DIGEST_LENGTH * 2)) { calculate_opaque(addr, opaque); }
-			if(nc_ok && calculate_nonce_ex(authnonce, expectednonce, opaque, &addr, nc_val, true))
+			if(!is_hex_string(opaque, MD5_DIGEST_LENGTH * 2) && !calculate_opaque(addr, opaque))
+			{
+				cs_log("WebIf: CSPRNG failure generating opaque for %s", cs_inet_ntoa(addr));
+				return -1;
+			}
+			int32_t nrc = nc_ok ? calculate_nonce_ex(authnonce, expectednonce, opaque, &addr, nc_val, true) : 0;
+			if(nrc == 1)
 			{
 				authok = 1;
 			}
+			else if(nrc < 0)
+			{
+				cs_log("WebIf: CSPRNG failure generating nonce for %s", cs_inet_ntoa(addr));
+				return -1;
+			}
 			else
 			{
-				if(!nc_ok) { calculate_nonce(NULL, expectednonce, opaque); }
+				if(!nc_ok && !calculate_nonce(NULL, expectednonce, opaque))
+				{
+					cs_log("WebIf: CSPRNG failure generating nonce for %s", cs_inet_ntoa(addr));
+					return -1;
+				}
 				authok = 2;
 				cs_log_dbg(D_TRACE, "WebIf: Received stale header from %s (nonce=%s, expectednonce=%s, opaque=%s).", cs_inet_ntoa(addr), authnonce, expectednonce, opaque);
 			}

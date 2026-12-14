@@ -1,5 +1,23 @@
 #include "globals.h"
 #include "ncam-string.h"
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
+#if defined(WITH_SSL) || defined(WITH_LIBCRYPTO)
+#include <openssl/opensslv.h>
+#include <openssl/opensslconf.h>
+/*
+ * Only use OpenSSL RAND_bytes() on thread-enabled OpenSSL 1.1.0+ (or LibreSSL),
+ * which provide built-in thread synchronization. OpenSSL 1.0.x requires global
+ * CRYPTO_set_locking_callback() hooks that NCam only installs while WebIF
+ * HTTPS is active; older or single-threaded builds fall through to /dev/urandom.
+ */
+#if defined(OPENSSL_VERSION_NUMBER) && OPENSSL_VERSION_NUMBER >= 0x10100000L && \
+	(defined(OPENSSL_THREADS) || defined(LIBRESSL_VERSION_NUMBER))
+#define NCAM_RAND_USE_OPENSSL 1
+#include <openssl/rand.h>
+#endif
+#endif
 
 /* This function encapsulates malloc. It automatically adds an error message
    to the log if it failed and calls cs_exit(quiterror) if quiterror > -1.
@@ -565,43 +583,212 @@ int32_t array_has_nonzero_byte(uint8_t *value, int32_t length)
 	return 0;
 }
 
-#define RAND_POOL_SIZE 64
+#if !defined(__APPLE__) && !defined(__FreeBSD__) && !defined(__OpenBSD__) && !defined(__NetBSD__)
+static pthread_mutex_t rand_fallback_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t rand_fallback_state[4];
+static pid_t rand_fallback_pid;
+static bool rand_fallback_seeded;
 
-// The last bytes are used to init random seed
-static uint8_t rand_pool[RAND_POOL_SIZE + sizeof(uint32_t)];
+static uint64_t rand_splitmix64(uint64_t *x)
+{
+	uint64_t z = (*x += 0x9e3779b97f4a7c15ULL);
+	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+	z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+	return z ^ (z >> 31);
+}
+
+static uint64_t rand_rotl64(const uint64_t x, int k)
+{
+	return (x << k) | (x >> (64 - k));
+}
+
+static uint64_t rand_xoshiro256ss_next(void)
+{
+	const uint64_t result = rand_rotl64(rand_fallback_state[1] * 5ULL, 7) * 9ULL;
+	const uint64_t t = rand_fallback_state[1] << 17;
+
+	rand_fallback_state[2] ^= rand_fallback_state[0];
+	rand_fallback_state[3] ^= rand_fallback_state[1];
+	rand_fallback_state[1] ^= rand_fallback_state[2];
+	rand_fallback_state[0] ^= rand_fallback_state[3];
+
+	rand_fallback_state[2] ^= t;
+	rand_fallback_state[3] = rand_rotl64(rand_fallback_state[3], 45);
+
+	return result;
+}
+
+/*
+ * Non-cryptographic emergency fallback used only by best-effort
+ * get_random_bytes() when every OS/OpenSSL CSPRNG source fails; never used by
+ * get_secure_random_bytes(). Checks getpid() under rand_fallback_lock to reseed
+ * after fork() (assumes no concurrent thread holds rand_fallback_lock across
+ * fork(), which holds for NCam's supervisor/execv fork paths).
+ */
+static void get_random_bytes_fallback(uint8_t *dst, size_t dst_len)
+{
+	pthread_mutex_lock(&rand_fallback_lock);
+
+	pid_t pid = getpid();
+	if(!rand_fallback_seeded || rand_fallback_pid != pid)
+	{
+		uint64_t seed = (uint64_t)time(NULL);
+		struct timespec ts;
+		if(clock_gettime(CLOCK_REALTIME, &ts) == 0)
+			{ seed ^= ((uint64_t)ts.tv_sec << 32) ^ (uint64_t)ts.tv_nsec; }
+#ifdef CLOCK_MONOTONIC
+		if(clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
+			{ seed ^= ((uint64_t)ts.tv_nsec << 16) ^ (uint64_t)ts.tv_sec; }
+#endif
+		seed ^= ((uint64_t)(uint32_t)pid << 32) ^ (uint64_t)(uintptr_t)&rand_fallback_state ^ (uint64_t)(uintptr_t)dst;
+
+		size_t i;
+		for(i = 0; i < 4; i++)
+			{ rand_fallback_state[i] ^= rand_splitmix64(&seed); }
+		if((rand_fallback_state[0] | rand_fallback_state[1] |
+			rand_fallback_state[2] | rand_fallback_state[3]) == 0)
+		{
+			rand_fallback_state[0] = 0x9e3779b97f4a7c15ULL;
+		}
+		rand_fallback_pid = pid;
+		rand_fallback_seeded = true;
+	}
+
+	size_t off = 0;
+	while(off < dst_len)
+	{
+		uint64_t word = rand_xoshiro256ss_next();
+		size_t take = dst_len - off;
+		if(take > sizeof(word))
+			{ take = sizeof(word); }
+		memcpy(dst + off, &word, take);
+		off += take;
+	}
+
+	pthread_mutex_unlock(&rand_fallback_lock);
+}
+#endif
+
+static bool get_os_random_bytes(uint8_t *dst, size_t dst_len)
+{
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+	arc4random_buf(dst, dst_len);
+	return true;
+#else
+#if defined(__linux__) && defined(SYS_getrandom)
+	/*
+	 * flags=0 blocks until the kernel CSPRNG is initialized (embedded receivers
+	 * starting NCam very early during boot may briefly wait for kernel entropy).
+	 * Chunk to <= 256 bytes per getrandom(2) so initialized reads do not return
+	 * short or get interrupted by signals.
+	 */
+	{
+		size_t got = 0;
+		while(got < dst_len)
+		{
+			size_t chunk = dst_len - got;
+			if(chunk > 256)
+				{ chunk = 256; }
+			ssize_t n = syscall(SYS_getrandom, dst + got, chunk, 0);
+			if(n < 0)
+			{
+				if(errno == EINTR)
+					{ continue; }
+				break;
+			}
+			if(n == 0)
+				{ break; }
+			got += (size_t)n;
+		}
+		if(got == dst_len)
+			{ return true; }
+	}
+#endif
+#ifdef NCAM_RAND_USE_OPENSSL
+	{
+		size_t got = 0;
+		bool ok = true;
+		while(got < dst_len)
+		{
+			size_t chunk = dst_len - got;
+			if(chunk > 0x40000000U)
+				{ chunk = 0x40000000U; }
+			if(RAND_bytes(dst + got, (int)chunk) != 1)
+			{
+				ok = false;
+				break;
+			}
+			got += chunk;
+		}
+		if(ok)
+			{ return true; }
+	}
+#endif
+	{
+		int flags = O_RDONLY;
+#ifdef O_CLOEXEC
+		flags |= O_CLOEXEC;
+#endif
+		int fd;
+		do
+		{
+			fd = open("/dev/urandom", flags);
+		}
+		while(fd < 0 && errno == EINTR);
+		if(fd >= 0)
+		{
+			size_t got = 0;
+			while(got < dst_len)
+			{
+				ssize_t n = read(fd, dst + got, dst_len - got);
+				if(n < 0)
+				{
+					if(errno == EINTR)
+						{ continue; }
+					break;
+				}
+				if(n == 0)
+					{ break; }
+				got += (size_t)n;
+			}
+			close(fd);
+			if(got == dst_len)
+				{ return true; }
+		}
+	}
+	return false;
+#endif
+}
 
 void get_random_bytes_init(void)
 {
-	srand(time(NULL));
-	int fd = open("/dev/urandom", O_RDONLY);
 
-	if(fd < 0)
-	{
-		fd = open("/dev/random", O_RDONLY);
-		if(fd < 0)
-		{
-			return;
-		}
-	}
+	uint32_t seed = 0;
+	get_random_bytes((uint8_t *)&seed, sizeof(seed));
+	srand(seed);
+}
 
-	if(read(fd, rand_pool, RAND_POOL_SIZE + sizeof(uint32_t)) > -1)
-	{
-		uint32_t pool_seed = b2i(4, rand_pool + RAND_POOL_SIZE);
-		srand(pool_seed);
-	}
-	close(fd);
+bool get_secure_random_bytes(uint8_t *dst, uint32_t dst_len)
+{
+	if(!dst)
+		{ return false; }
+	if(dst_len == 0)
+		{ return true; }
+	if(get_os_random_bytes(dst, dst_len))
+		{ return true; }
+	memset(dst, 0, dst_len);
+	return false;
 }
 
 void get_random_bytes(uint8_t *dst, uint32_t dst_len)
 {
-	static uint32_t rand_pool_pos; // *MUST* be static
-	uint32_t i;
-
-	for(i = 0; i < dst_len; i++)
-	{
-		rand_pool_pos++; // Races are welcome...
-		dst[i] = rand() ^ rand_pool[rand_pool_pos % RAND_POOL_SIZE];
-	}
+	if(!dst || dst_len == 0)
+		{ return; }
+	if(get_os_random_bytes(dst, dst_len))
+		{ return; }
+#if !defined(__APPLE__) && !defined(__FreeBSD__) && !defined(__OpenBSD__) && !defined(__NetBSD__)
+	get_random_bytes_fallback(dst, dst_len);
+#endif
 }
 
 static uint32_t crc_table[256] =

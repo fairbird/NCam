@@ -36,6 +36,9 @@ int32_t boundary(int32_t exp, int32_t n);
 int32_t array_has_nonzero_byte(uint8_t *value, int32_t length);
 
 void get_random_bytes_init(void);
+/* Cryptographic randomness. Clears dst and returns false on source failure. */
+bool get_secure_random_bytes(uint8_t *dst, uint32_t dst_len) MUST_CHECK_RESULT;
+/* Best-effort randomness. May use a non-cryptographic emergency fallback. */
 void get_random_bytes(uint8_t *dst, uint32_t dst_len);
 
 uint32_t crc32(uint32_t crc, const uint8_t *buf, uint32_t len);

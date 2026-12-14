@@ -1066,7 +1066,11 @@ static int8_t newcamd_auth_client(IN_ADDR_T ip, uint8_t *deskey)
 	}
 
 	// make random 14 bytes
-	get_random_bytes(buf, 14);
+	if(!get_secure_random_bytes(buf, 14))
+	{
+		cs_log("newcamd: failed to generate cryptographic login seed, closing connection");
+		return -1;
+	}
 
 	// send init sequence
 	send(cl->udp_fd, buf, 14, 0);

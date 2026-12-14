@@ -10817,7 +10817,28 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 
 		if(has_user && has_pwd)
 		{
-			if(!authok || cs_strlen(opaque) != MD5_DIGEST_LENGTH * 2) { calculate_opaque(addr, opaque); }
+			if(authok < 0)
+			{
+				*keepalive = 0;
+				send_error500(f);
+				NULLFREE(authheader);
+				NULLFREE(filebuf);
+				return 0;
+			}
+
+			if (!authok || cs_strlen(opaque) != MD5_DIGEST_LENGTH * 2)
+			{
+				if(!calculate_opaque(addr, opaque))
+				{
+					cs_log("WebIf: CSPRNG failure generating opaque for %s", cs_inet_ntoa(addr));
+					*keepalive = 0;
+					send_error500(f);
+					NULLFREE(authheader);
+					NULLFREE(filebuf);
+					return 0;
+				}
+			}
+
 			if(authok != 2)
 			{
 				if(!authok)
@@ -10830,7 +10851,15 @@ static int32_t process_request(FILE * f, IN_ADDR_T in)
 					else
 						{ cs_log_dbg(D_CLIENT, "WebIf: Received no auth header from %s.", cs_inet_ntoa(addr)); }
 				}
-				calculate_nonce(NULL, expectednonce, opaque);
+				if(!calculate_nonce(NULL, expectednonce, opaque))
+				{
+					cs_log("WebIf: CSPRNG failure generating nonce for %s", cs_inet_ntoa(addr));
+					*keepalive = 0;
+					send_error500(f);
+					NULLFREE(authheader);
+					NULLFREE(filebuf);
+					return 0;
+				}
 			}
 			if(authok != 1)
 			{
@@ -11326,7 +11355,12 @@ static void *http_server(void *UNUSED(d))
 	set_thread_name(__func__);
 
 	/* Create cryptographically strong random key for nonce value generation */
-	webif_random_hex(noncekey, 16);
+	if(!webif_random_hex(noncekey, 16))
+	{
+		cs_log("WebIf: failed to generate cryptographic nonce key, aborting HTTP server startup");
+		free_client(cl);
+		return NULL;
+	}
 
 	/* Prepare base64 decoding array */
 	b64prepare();

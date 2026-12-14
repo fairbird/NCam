@@ -4312,9 +4312,10 @@ int32_t cc_srv_connect(struct s_client *cl)
 
 	// Create checksum for "O" cccam
 	get_random_bytes(data, 12);
-	for(i = 0; i < 4; i++)
+	if(!get_secure_random_bytes(data, 12))
 	{
-		data[12 + i] = (data[i] + data[4 + i] + data[8 + i]) & 0xff;
+		cs_log("cccam: failed to generate cryptographic connection challenge, closing connection");
+		return -1;
 	}
 
 	cs_log_dbg(D_TRACE, "send ccc checksum");
